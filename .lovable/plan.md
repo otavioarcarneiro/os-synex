@@ -12,6 +12,8 @@ Troca só onde o e-mail aparece como chave PIX / pagamento. Login dos proprietá
 - `push.server.ts` (contato técnico das notificações push).
 - Lógica de cobrança, valores, recorrência.
 
+4. `src/lib/billing.test.ts` e `src/lib/billing-client.test.ts` — esperar a nova chave nos e-mails.
+
 ## Verificação
 - Busca confirmando que não sobra a chave antiga em contexto de pagamento.
 - Testes do Financeiro e checagem de tipos.
