@@ -62,7 +62,7 @@ describe("Enviar fatura: registra em aberto e envia o e-mail", () => {
     expect(subject).toContain("2 projetos");
     expect(html).toContain("Site Maria");
     expect(html).toContain("Instagram &lt;Maria&gt;");
-    expect(html).toContain("synex.presence@gmail.com");
+    expect(html).toContain("financeiro@synexdigital.com.br");
   });
   it("clicar de novo não duplica: reenvia a mesma fatura em aberto", async () => {
     await sendSelectedClientInvoicesManually("c1", ["p1"]);

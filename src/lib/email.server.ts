@@ -8,7 +8,7 @@ export const FROM_ACESSO = "Synex Acesso <acesso@synexdigital.com.br>";
 export const FROM_SAC = "Synex SAC <sac@synexdigital.com.br>";
 export const FROM_UPTIME = "Synex Uptime <uptime@synexdigital.com.br>";
 export const FROM_FINANCEIRO = "Synex Financeiro <financeiro@synexdigital.com.br>";
-export const PIX_KEY = "synex.presence@gmail.com";
+export const PIX_KEY = "financeiro@synexdigital.com.br";
 const APP_URL = "https://os.synexdigital.com.br";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);

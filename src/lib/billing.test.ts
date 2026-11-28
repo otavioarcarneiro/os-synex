@@ -38,7 +38,7 @@ describe("cobrança manual (Enviar fatura)", () => {
     expect(to).toBe("cliente@example.com");
     expect(subject).toContain("Fatura Synex");
     expect(html).toContain("Site Teste");
-    expect(html).toContain("synex.presence@gmail.com");
+    expect(html).toContain("financeiro@synexdigital.com.br");
   });
   it("não altera agendamentos automáticos nem o agradecimento (nenhum update)", async () => {
     await sendInvoiceManually("i1");

@@ -45,4 +45,4 @@ export function PageTitle({ title, subtitle, action }: { title: string; subtitle
   );
 }
 
-export const PIX_KEY = "synex.presence@gmail.com";
+export const PIX_KEY = "financeiro@synexdigital.com.br";

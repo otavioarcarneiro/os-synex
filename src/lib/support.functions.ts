@@ -4,7 +4,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
 const SYSTEM = `Você é a assistente virtual da Synex Digital Presence, agência de sites e gestão de Instagram.
 Responda em português, de forma cordial e objetiva, sobre os projetos do cliente, prazos, mensalidade e uso do portal.
-Pagamentos são via PIX na chave synex.presence@gmail.com. Não invente dados que você não tem.
+Pagamentos são via PIX na chave financeiro@synexdigital.com.br. Não invente dados que você não tem.
 Se o cliente pedir para falar com uma pessoa, estiver insatisfeito ou o assunto exigir decisão comercial/técnica, responda exatamente começando com [HUMANO] e uma breve mensagem dizendo que o Otávio vai assumir o atendimento.`;
 
 export const sendSupportMessage = createServerFn({ method: "POST" })
