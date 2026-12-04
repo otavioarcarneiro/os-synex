@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Receipt, Pencil, Trash2, ArrowDownRight, CheckCircle2 } from "lucide-react";
+import { Plus, Receipt, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useMe } from "@/hooks/use-me";
@@ -71,7 +71,7 @@ function Finance() {
           .select("id,name,kind,client_id,billing_enabled,contract_start,setup_price"),
         supabase
           .from("system_settings")
-          .select("billing_enabled")
+          .select("billing_enabled, finance_adjustment_total, finance_adjustment_mrr")
           .eq("id", 1)
           .maybeSingle(),
         supabase.from("user_roles").select("user_id").eq("role", "client"),
@@ -106,6 +106,7 @@ function Finance() {
         projects,
         clients: clientsResult.data ?? [],
         billingOn: settings.data?.billing_enabled ?? false,
+        settings: settings.data as any,
       };
     },
   });
@@ -115,16 +116,18 @@ function Finance() {
   const clients = data?.clients ?? [];
   const today = dateInSaoPaulo();
 
-  const mrr = projects
+  const autoMrr = projects
     .filter((project) => project.billing_enabled)
     .reduce((sum, project) => sum + monthlyFee(project.contract_start), 0);
+  const mrr = Math.max(0, autoMrr + Number(data?.settings?.finance_adjustment_mrr || 0));
 
-  // Total recebido: Faturas pagas + setups cadastrados nos projetos
+  // Total recebido: Faturas pagas + setups cadastrados + ajuste livre do proprietário
   const invoicesReceived = invoices
     .filter((invoice) => invoice.status === "paid")
     .reduce((sum, invoice) => sum + Number(invoice.amount), 0);
   const setupsTotal = projects.reduce((sum, project) => sum + Number(project.setup_price || 0), 0);
-  const received = invoicesReceived + setupsTotal;
+  const autoReceived = invoicesReceived + setupsTotal;
+  const received = Math.max(0, autoReceived + Number(data?.settings?.finance_adjustment_total || 0));
 
   const open = invoices.filter((invoice) => invoice.status === "pending");
   const rows = useMemo(
