@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, KeyRound, Lock, ShieldCheck, UserPlus, Trash2, Loader2, CheckCircle2, AlertTriangle, Activity } from "lucide-react";
+import { ArrowLeft, KeyRound, Lock, ShieldCheck, UserPlus, Trash2, Loader2, CheckCircle2, AlertTriangle, Activity, Pencil, DollarSign, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useMe, ROLE_LABEL, DEPT_LABEL, type Role } from "@/hooks/use-me";
@@ -18,7 +18,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { canRevokeOwnerSession } from "@/lib/access-rules";
+import { brl, monthlyFee } from "@/lib/pricing";
 
 export const Route = createFileRoute("/_authenticated/app/restrita")({ head: () => ({ meta: [{ title: "Área Restrita — Synex OS" }, { name: "description", content: "Gestão de usuários e auditoria da Synex." }, { property: "og:title", content: "Área Restrita — Synex OS" }, { property: "og:description", content: "Gestão de usuários e auditoria da Synex." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }), component: Restricted });
 const SUDO = "synex_sudo_until";
@@ -35,6 +37,7 @@ function Restricted() {
     <div className="space-y-6">
       <PageTitle title="Área Restrita" subtitle="Governança da Synex. A sessão restrita expira em 15 minutos."
         action={<Button variant="ghost" onClick={() => { sessionStorage.removeItem(SUDO); navigate({ to: "/app" }); }}><ArrowLeft className="h-4 w-4" /> Voltar</Button>} />
+      <FinanceAdjustmentsPanel />
       <Toggles />
       <UptimeRobotPanel />
       <Users />
@@ -76,6 +79,170 @@ function SudoGate({ onOk, onBack }: { onOk: () => void; onBack: () => void }) {
   );
 }
 
+function FinanceAdjustmentsPanel() {
+  const qc = useQueryClient();
+  const [editingTarget, setEditingTarget] = useState<"total" | "mrr" | null>(null);
+  const [modalAmount, setModalAmount] = useState(0);
+  const [saving, setSaving] = useState(false);
+
+  const { data } = useQuery({
+    queryKey: ["finance-admin-overview"],
+    queryFn: async () => {
+      const [proj, inv, sett] = await Promise.all([
+        supabase.from("projects").select("id, billing_enabled, contract_start, setup_price"),
+        supabase.from("invoices").select("amount, status"),
+        supabase.from("system_settings").select("finance_adjustment_total, finance_adjustment_mrr").eq("id", 1).maybeSingle(),
+      ]);
+
+      const projects = proj.data ?? [];
+      const invoices = inv.data ?? [];
+      const settings = (sett.data as any) ?? {};
+
+      const autoMrr = projects
+        .filter((p) => p.billing_enabled)
+        .reduce((s, p) => s + monthlyFee(p.contract_start), 0);
+      const adjMrr = Number(settings.finance_adjustment_mrr || 0);
+      const currentMrr = Math.max(0, autoMrr + adjMrr);
+
+      const invoicesPaid = invoices
+        .filter((i) => i.status === "paid")
+        .reduce((s, i) => s + Number(i.amount), 0);
+      const setupsTotal = projects.reduce((s, p) => s + Number(p.setup_price || 0), 0);
+      const autoTotal = invoicesPaid + setupsTotal;
+      const adjTotal = Number(settings.finance_adjustment_total || 0);
+      const currentTotal = Math.max(0, autoTotal + adjTotal);
+
+      return {
+        autoMrr,
+        currentMrr,
+        adjMrr,
+        autoTotal,
+        currentTotal,
+        adjTotal,
+      };
+    },
+  });
+
+  const openEditor = (target: "total" | "mrr") => {
+    setEditingTarget(target);
+    setModalAmount(target === "total" ? data?.currentTotal || 0 : data?.currentMrr || 0);
+  };
+
+  const handleSave = async (resetToAuto = false) => {
+    if (!editingTarget) return;
+    setSaving(true);
+    try {
+      const field = editingTarget === "total" ? "finance_adjustment_total" : "finance_adjustment_mrr";
+      let newAdjustment = 0;
+
+      if (!resetToAuto) {
+        const autoBase = editingTarget === "total" ? data?.autoTotal || 0 : data?.autoMrr || 0;
+        newAdjustment = modalAmount - autoBase;
+      }
+
+      const { error } = await supabase
+        .from("system_settings")
+        .update({ [field]: newAdjustment, updated_at: new Date().toISOString() } as never)
+        .eq("id", 1);
+
+      if (error) throw error;
+
+      toast.success(resetToAuto ? "Ajuste zerado" : "Valor financeiro atualizado");
+      qc.invalidateQueries({ queryKey: ["finance-admin-overview"] });
+      qc.invalidateQueries({ queryKey: ["finance"] });
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+      setEditingTarget(null);
+    } catch (e) {
+      err(e);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Panel title="Valores do Financeiro (Ajustes Diretos)">
+      <p className="mb-4 text-xs text-muted-foreground">
+        Altere o faturamento ou a recorrência diretamente. O sistema mantém o valor definido e continua somando novos recebimentos e projetos automaticamente.
+      </p>
+
+      <div className="divide-y divide-border">
+        <div className="flex items-center justify-between py-3">
+          <div>
+            <p className="font-medium">Total recebido</p>
+            <p className="font-mono text-xl font-semibold text-foreground">
+              {brl(data?.currentTotal || 0)}
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => openEditor("total")}>
+            <Pencil className="h-4 w-4 mr-1" /> Editar
+          </Button>
+        </div>
+
+        <div className="flex items-center justify-between py-3">
+          <div>
+            <p className="font-medium">Recorrência mensal (MRR)</p>
+            <p className="font-mono text-xl font-semibold text-foreground">
+              {brl(data?.currentMrr || 0)}
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => openEditor("mrr")}>
+            <Pencil className="h-4 w-4 mr-1" /> Editar
+          </Button>
+        </div>
+      </div>
+
+      {editingTarget && (
+        <Dialog open onOpenChange={(v) => !v && setEditingTarget(null)}>
+          <DialogContent className="bg-card sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                {editingTarget === "total" ? "Ajustar Total Recebido" : "Ajustar Recorrência Mensal"}
+              </DialogTitle>
+              <DialogDescription>
+                Digite o valor exato que você quer que passe a constar agora no sistema.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4 py-2">
+              <div className="space-y-1.5">
+                <Label>Novo valor (R$)</Label>
+                <CurrencyInput
+                  value={modalAmount}
+                  onChange={setModalAmount}
+                  autoFocus
+                  className="bg-field text-lg font-semibold"
+                />
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleSave(true)}
+                  disabled={saving}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 mr-1" /> Zerar ajuste
+                </Button>
+
+                <div className="flex gap-2">
+                  <Button variant="outline" onClick={() => setEditingTarget(null)} disabled={saving}>
+                    Cancelar
+                  </Button>
+                  <Button onClick={() => handleSave(false)} disabled={saving}>
+                    {saving ? "Salvando..." : "Salvar valor"}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+    </Panel>
+  );
+}
+
 function Toggles() {
   const qc = useQueryClient();
   const { data: s } = useQuery({ queryKey: ["settings"], queryFn: async () => (await supabase.from("system_settings").select("maintenance_mode, billing_enabled, uptime_enabled").eq("id", 1).single()).data });
@@ -101,6 +268,7 @@ function Toggles() {
     </Panel>
   );
 }
+
 function UptimeRobotPanel() {
   const [state, setState] = useState<
     | { kind: "idle" }
@@ -113,26 +281,21 @@ function UptimeRobotPanel() {
 
   const testConnection = async () => {
     setState({ kind: "testing" });
-
     try {
       const r = await testUptimeRobotConnection();
       setState({ kind: "connection-ok", count: r.monitorCount });
     } catch (e) {
       setState({
         kind: "error",
-        message: e instanceof Error
-          ? e.message
-          : "Falha ao conectar ao UptimeRobot.",
+        message: e instanceof Error ? e.message : "Falha ao conectar ao UptimeRobot.",
       });
     }
   };
 
   const syncMonitors = async () => {
     setState({ kind: "syncing" });
-
     try {
       const r = await syncUptimeRobotNow();
-
       setState({
         kind: "sync-ok",
         checked: r.checked,
@@ -142,9 +305,7 @@ function UptimeRobotPanel() {
     } catch (e) {
       setState({
         kind: "error",
-        message: e instanceof Error
-          ? e.message
-          : "Falha ao sincronizar os monitores do UptimeRobot.",
+        message: e instanceof Error ? e.message : "Falha ao sincronizar os monitores do UptimeRobot.",
       });
     }
   };
@@ -206,7 +367,6 @@ function UptimeRobotPanel() {
     </Panel>
   );
 }
-
 
 type UserRow = { id: string; full_name: string; email: string; phone: string | null; avatar_url: string | null; department: "juridico" | "execucao" | null; status: string; created_at: string; role: Role | null };
 
