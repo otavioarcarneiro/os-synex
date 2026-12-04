@@ -1,6 +1,7 @@
-
 // Envio de e-mails institucionais da Synex via Resend (servidor apenas).
 import { pushToOwners } from "./push.server";
+import { notifyOwnerWhatsApp } from "./whatsapp.server";
+
 const GATEWAY_URL = "https://connector-gateway.lovable.dev/resend";
 export const OWNER_ALERT_EMAIL = "otavio.arcarneiro@gmail.com";
 export const FROM_SUPORTE = "Synex Suporte <suporte@synexdigital.com.br>";
@@ -50,8 +51,15 @@ export async function sendDownAlert(p: { name: string; url: string | null }) {
     `O monitoramento detectou queda em <b>${esc(p.name)}</b>.`,
     `Endereço: ${esc(p.url ?? "-")}`, `Horário: ${nowBR()}`,
   ], { label: "Abrir Projetos", url: `${APP_URL}/app/projetos` });
+
   await pushToOwners("uptime_down", { title: "Site fora do ar", body: p.name, url: "/app/projetos" });
   await sendEmail(FROM_UPTIME, OWNER_ALERT_EMAIL, `Queda detectada: ${p.name}`, html);
+
+  // Alerta no seu WhatsApp pessoal
+  await notifyOwnerWhatsApp(
+    "Monitor de Uptime",
+    `O UptimeRobot detectou uma queda no site ${p.name}.${p.url ? ` Acesse: ${p.url}` : ""}`
+  );
 }
 
 export async function sendUpAlert(p: { name: string; url: string | null }) {
@@ -76,6 +84,12 @@ export async function sendUpAlert(p: { name: string; url: string | null }) {
     `Site recuperado: ${p.name}`,
     html,
   );
+
+  // Alerta no seu WhatsApp pessoal
+  await notifyOwnerWhatsApp(
+    "Monitor de Uptime",
+    `O site ${p.name} voltou a responder normalmente.`
+  );
 }
 
 export async function sendLockAlert(p: { email: string; ip?: string; device?: string; browser?: string; os?: string }) {
@@ -86,7 +100,14 @@ export async function sendLockAlert(p: { email: string; ip?: string; device?: st
     `IP: ${esc(p.ip ?? "-")} · Dispositivo: ${esc([p.device, p.os, p.browser].filter(Boolean).join(" / ") || "-")}`,
     `Horário: ${nowBR()}`,
   ], { label: "Revisar e liberar", url: `${APP_URL}/app/restrita` });
+  
   await sendEmail(FROM_SUPORTE, OWNER_ALERT_EMAIL, `Bloqueio administrativo de login: ${p.email}`, html);
+
+  // Alerta de segurança no seu WhatsApp pessoal
+  await notifyOwnerWhatsApp(
+    "Alerta de Segurança",
+    `Login bloqueado após 6 tentativas para a conta ${p.email}${p.ip ? ` (IP: ${p.ip})` : ""}`
+  );
 }
 
 type Inv = { amount: number; due_date: string; project: string; name: string };
@@ -98,6 +119,7 @@ export function reminderHtml(i: Inv, today: boolean) {
     `Se já pagou, desconsidere esta mensagem.`,
   ]);
 }
+
 // Cobrança manual ("Enviar fatura"): dados da fatura + chave PIX, disparo imediato.
 export function invoiceHtml(i: Inv, overdue: boolean) {
   return layout(overdue ? "Fatura Synex em atraso" : "Sua fatura Synex", [
