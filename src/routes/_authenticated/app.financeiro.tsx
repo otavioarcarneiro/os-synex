@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Receipt } from "lucide-react";
+import { Plus, Receipt } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useMe } from "@/hooks/use-me";
@@ -11,6 +11,11 @@ import { brl, monthlyFee } from "@/lib/pricing";
 import { PageTitle, Panel, StatCard, PIX_KEY } from "@/components/synex/ui-bits";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { CurrencyInput } from "@/components/ui/currency-input";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { FinanceClients } from "@/components/synex/finance-clients";
 import { buildClientRows, type ClientInvoice, type ClientRow } from "@/lib/finance-clients";
 
@@ -46,6 +51,7 @@ function Finance() {
   const isOwner = me?.primaryRole === "owner";
   const [sendingReminder, setSendingReminder] = useState<string | null>(null);
   const [sendingClient, setSendingClient] = useState<string | null>(null);
+  const [receiptOpen, setReceiptOpen] = useState(false);
 
   const {
     data,
@@ -61,7 +67,7 @@ function Finance() {
           .order("due_date", { ascending: false }),
         supabase
           .from("projects")
-          .select("id,name,kind,client_id,billing_enabled,contract_start"),
+          .select("id,name,kind,client_id,billing_enabled,contract_start,setup_price"),
         supabase
           .from("system_settings")
           .select("billing_enabled")
@@ -104,17 +110,24 @@ function Finance() {
   });
 
   const invoices = data?.invoices ?? [];
+  const projects = data?.projects ?? [];
   const today = dateInSaoPaulo();
-  const mrr = (data?.projects ?? [])
+
+  const mrr = projects
     .filter((project) => project.billing_enabled)
     .reduce((sum, project) => sum + monthlyFee(project.contract_start), 0);
-  const received = invoices
+
+  // Total recebido: Faturas pagas + setups cadastrados nos projetos
+  const invoicesReceived = invoices
     .filter((invoice) => invoice.status === "paid")
     .reduce((sum, invoice) => sum + Number(invoice.amount), 0);
+  const setupsTotal = projects.reduce((sum, project) => sum + Number(project.setup_price || 0), 0);
+  const received = invoicesReceived + setupsTotal;
+
   const open = invoices.filter((invoice) => invoice.status === "pending");
   const rows = useMemo(
-    () => buildClientRows(data?.clients ?? [], data?.projects ?? [], invoices, today),
-    [data, invoices, today],
+    () => buildClientRows(data?.clients ?? [], projects, invoices, today),
+    [data, projects, invoices, today],
   );
   const refresh = () => qc.invalidateQueries({ queryKey: ["finance"] });
 
@@ -181,19 +194,25 @@ function Finance() {
         subtitle="Mensalidade R$ 147 (contratos a partir de agosto) ou R$ 200 — virada para R$ 200 em 1º de janeiro."
         action={
           isOwner && (
-            <Button
-              onClick={async () => {
-                try {
-                  const result = await generateMonthInvoices();
-                  toast.success(`${result.created} fatura(s) gerada(s)`);
-                  void qc.invalidateQueries({ queryKey: ["finance"] });
-                } catch (error) {
-                  toast.error(error instanceof Error ? error.message : "Erro ao gerar faturas");
-                }
-              }}
-            >
-              <Receipt className="h-4 w-4" /> Gerar faturas do mês
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button onClick={() => setReceiptOpen(true)}>
+                <Plus className="h-4 w-4" /> Novo recebimento
+              </Button>
+              <Button
+                variant="outline"
+                onClick={async () => {
+                  try {
+                    const result = await generateMonthInvoices();
+                    toast.success(`${result.created} fatura(s) gerada(s)`);
+                    void qc.invalidateQueries({ queryKey: ["finance"] });
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : "Erro ao gerar faturas");
+                  }
+                }}
+              >
+                <Receipt className="h-4 w-4" /> Gerar faturas do mês
+              </Button>
+            </div>
           )
         }
       />
@@ -210,7 +229,11 @@ function Finance() {
 
       <div className="grid gap-4 sm:grid-cols-3">
         <StatCard label="Recorrência mensal" value={brl(mrr)} />
-        <StatCard label="Total recebido" value={brl(received)} />
+        <StatCard
+          label="Total recebido"
+          value={brl(received)}
+          hint={setupsTotal > 0 ? `Inclui ${brl(setupsTotal)} de setups` : undefined}
+        />
         <StatCard
           label="Em aberto"
           value={brl(open.reduce((sum, invoice) => sum + Number(invoice.amount), 0))}
@@ -250,6 +273,180 @@ function Finance() {
           nome da responsável legal da Synex Digital Presence.
         </p>
       </Panel>
+
+      <ManualReceiptDialog
+        open={receiptOpen}
+        onOpenChange={setReceiptOpen}
+        clients={data?.clients ?? []}
+        projects={projects}
+        onSaved={refresh}
+      />
     </div>
+  );
+}
+
+function ManualReceiptDialog({
+  open,
+  onOpenChange,
+  clients,
+  projects,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  clients: Array<{ id: string; full_name: string | null; email: string | null }>;
+  projects: Array<{ id: string; name: string; client_id: string }>;
+  onSaved: () => void;
+}) {
+  const [clientId, setClientId] = useState("");
+  const [projectId, setProjectId] = useState("");
+  const [amount, setAmount] = useState(0);
+  const [dueDate, setDueDate] = useState(() => dateInSaoPaulo());
+  const [saving, setSaving] = useState(false);
+
+  // Filtra os projetos vinculados ao cliente selecionado
+  const clientProjects = useMemo(() => {
+    if (!clientId) return [];
+    return projects.filter((p) => p.client_id === clientId);
+  }, [clientId, projects]);
+
+  // Se o cliente tem apenas 1 projeto, trava nele automaticamente
+  function handleSelectClient(id: string) {
+    setClientId(id);
+    const related = projects.filter((p) => p.client_id === id);
+    if (related.length === 1 && related[0]) {
+      setProjectId(related[0].id);
+    } else {
+      setProjectId("");
+    }
+  }
+
+  async function handleSave() {
+    if (!clientId) return toast.error("Selecione um cliente.");
+    if (!projectId) return toast.error("Selecione o projeto relacionado.");
+    if (amount <= 0) return toast.error("Informe um valor maior que zero.");
+
+    setSaving(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const { error } = await supabase.from("invoices").insert({
+        project_id: projectId,
+        amount: amount,
+        due_date: dueDate || dateInSaoPaulo(),
+        status: "paid",
+        paid_at: nowIso,
+      });
+
+      if (error) throw error;
+
+      toast.success("Recebimento registrado com sucesso!");
+      onSaved();
+      onOpenChange(false);
+      setClientId("");
+      setProjectId("");
+      setAmount(0);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Erro ao registrar recebimento");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="border-border bg-card sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Novo recebimento manual</DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">
+            Lançamento interno para pagamentos recebidos por fora (PIX direto, dinheiro, setup avulso).
+            Nenhuma notificação por e-mail ou WhatsApp será disparada.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4 py-2">
+          {/* 1. Cliente */}
+          <div className="space-y-1.5">
+            <Label>Cliente</Label>
+            <Select value={clientId} onValueChange={handleSelectClient}>
+              <SelectTrigger className="bg-field">
+                <SelectValue placeholder="Selecione o cliente" />
+              </SelectTrigger>
+              <SelectContent>
+                {clients.map((c) => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.full_name || c.email}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          {/* 2. Projeto Relacionado */}
+          <div className="space-y-1.5">
+            <Label>Projeto relacionado</Label>
+            {clientProjects.length === 1 ? (
+              // 1 Projeto: travado e em cinza
+              <Input
+                value={clientProjects[0]?.name ?? ""}
+                disabled
+                className="bg-muted text-muted-foreground opacity-80 cursor-not-allowed"
+              />
+            ) : clientProjects.length > 1 ? (
+              // 2+ Projetos: seleção aberta
+              <Select value={projectId} onValueChange={setProjectId}>
+                <SelectTrigger className="bg-field">
+                  <SelectValue placeholder="Selecione o projeto" />
+                </SelectTrigger>
+                <SelectContent>
+                  {clientProjects.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              // Sem projeto ou sem cliente selecionado
+              <Input
+                placeholder={clientId ? "Cliente sem projetos cadastrados" : "Selecione o cliente primeiro"}
+                disabled
+                className="bg-muted text-muted-foreground opacity-70 cursor-not-allowed"
+              />
+            )}
+          </div>
+
+          {/* 3. Valor em Reais (Máscara Dinâmica) */}
+          <div className="space-y-1.5">
+            <Label>Valor recebido (R$)</Label>
+            <CurrencyInput
+              value={amount}
+              onChange={setAmount}
+              className="bg-field text-base font-semibold"
+              placeholder="R$ 0,00"
+            />
+          </div>
+
+          {/* 4. Data do Recebimento */}
+          <div className="space-y-1.5">
+            <Label>Data do recebimento</Label>
+            <Input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="bg-field"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+              Cancelar
+            </Button>
+            <Button onClick={handleSave} disabled={saving}>
+              {saving ? "Salvando..." : "Registrar recebimento"}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
