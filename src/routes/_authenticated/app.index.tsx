@@ -13,17 +13,29 @@ function Dashboard() {
   const { data } = useQuery({
     queryKey: ["dashboard"],
     queryFn: async () => {
-      const [projects, invoices, clients] = await Promise.all([
-        supabase.from("projects").select("id, name, kind, url, uptime_status, billing_enabled, contract_start, client_id"),
+      const [projects, invoices, clients, settings] = await Promise.all([
+        supabase.from("projects").select("id, name, kind, url, uptime_status, billing_enabled, contract_start, client_id, setup_price"),
         supabase.from("invoices").select("amount, status, due_date"),
         supabase.from("user_roles").select("user_id").eq("role", "client"),
+        supabase.from("system_settings").select("finance_adjustment_total, finance_adjustment_mrr").eq("id", 1).maybeSingle(),
       ]);
-      return { projects: projects.data ?? [], invoices: invoices.data ?? [], clients: clients.data?.length ?? 0 };
+      return {
+        projects: projects.data ?? [],
+        invoices: invoices.data ?? [],
+        clients: clients.data?.length ?? 0,
+        settings: settings.data as any,
+      };
     },
   });
+
   const projects = data?.projects ?? [];
-  const mrr = projects.filter((p) => p.billing_enabled).reduce((s, p) => s + monthlyFee(p.contract_start), 0);
-  const paid = (data?.invoices ?? []).filter((i) => i.status === "paid").reduce((s, i) => s + Number(i.amount), 0);
+  const autoMrr = projects.filter((p) => p.billing_enabled).reduce((s, p) => s + monthlyFee(p.contract_start), 0);
+  const mrr = Math.max(0, autoMrr + Number(data?.settings?.finance_adjustment_mrr || 0));
+
+  const paidInvoices = (data?.invoices ?? []).filter((i) => i.status === "paid").reduce((s, i) => s + Number(i.amount), 0);
+  const paidSetups = projects.reduce((s, p) => s + Number(p.setup_price || 0), 0);
+  const paid = Math.max(0, paidInvoices + paidSetups + Number(data?.settings?.finance_adjustment_total || 0));
+
   const pending = (data?.invoices ?? []).filter((i) => i.status === "pending");
   const sites = projects.filter((p) => p.kind === "site");
   const showMoney = me?.primaryRole === "owner" || me?.primaryRole === "partner";
