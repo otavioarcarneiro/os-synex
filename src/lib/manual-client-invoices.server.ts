@@ -1,5 +1,6 @@
 import { FROM_FINANCEIRO, brl, clientInvoicesHtml, dateBR, sendEmail } from "./email.server";
 import { monthlyFee } from "./pricing";
+import { sendInvoiceWhatsApp } from "./whatsapp.server";
 
 const ymd = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
 
@@ -22,7 +23,7 @@ export async function createAndSendClientInvoices(clientId: string, projectIds: 
   if (!uniqueIds.length) throw new Error("Selecione pelo menos um projeto.");
 
   const { data: profile, error: profileError } = await db.from("profiles")
-    .select("full_name,email").eq("id", clientId).maybeSingle();
+    .select("full_name,email,phone").eq("id", clientId).maybeSingle();
   if (profileError || !profile) throw new Error("Cliente não encontrado.");
   if (!profile.email) throw new Error("O cliente não tem e-mail cadastrado.");
 
@@ -58,6 +59,23 @@ export async function createAndSendClientInvoices(clientId: string, projectIds: 
     await db.from("invoices").delete().in("id", created.map((row: { id: string }) => row.id));
     console.error(error);
     throw new Error("Não foi possível enviar o e-mail. Nenhuma fatura nova foi mantida no histórico.");
+  }
+
+  // Se o cliente tiver telefone cadastrado, envia também pelo WhatsApp com botão de PIX
+  if (profile.phone) {
+    try {
+      const projectName = items.length === 1 ? items[0]!.project : `${items.length} projetos`;
+      const dueDate = dateBR(items[0]!.due_date);
+      await sendInvoiceWhatsApp({
+        phone: profile.phone,
+        clientName: profile.full_name || "Cliente",
+        projectName,
+        amountFormatted: brl(total),
+        dueDateFormatted: dueDate,
+      });
+    } catch (e) {
+      console.error("[financeiro] Falha ao despachar WhatsApp da fatura:", e);
+    }
   }
 
   const sentAt = new Date().toISOString();
