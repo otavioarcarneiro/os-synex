@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Receipt } from "lucide-react";
+import { Plus, Receipt, Pencil, Trash2, ArrowDownRight, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useMe } from "@/hooks/use-me";
@@ -52,6 +52,7 @@ function Finance() {
   const [sendingReminder, setSendingReminder] = useState<string | null>(null);
   const [sendingClient, setSendingClient] = useState<string | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
+  const [editingInvoice, setEditingInvoice] = useState<any | null>(null);
 
   const {
     data,
@@ -63,8 +64,8 @@ function Finance() {
       const [inv, proj, settings, roles] = await Promise.all([
         supabase
           .from("invoices")
-          .select("id,project_id,amount,due_date,status,paid_at,sent_at")
-          .order("due_date", { ascending: false }),
+          .select("id,project_id,amount,due_date,status,paid_at,sent_at,created_at")
+          .order("created_at", { ascending: false }),
         supabase
           .from("projects")
           .select("id,name,kind,client_id,billing_enabled,contract_start,setup_price"),
@@ -111,6 +112,7 @@ function Finance() {
 
   const invoices = data?.invoices ?? [];
   const projects = data?.projects ?? [];
+  const clients = data?.clients ?? [];
   const today = dateInSaoPaulo();
 
   const mrr = projects
@@ -126,8 +128,8 @@ function Finance() {
 
   const open = invoices.filter((invoice) => invoice.status === "pending");
   const rows = useMemo(
-    () => buildClientRows(data?.clients ?? [], projects, invoices, today),
-    [data, projects, invoices, today],
+    () => buildClientRows(clients, projects, invoices, today),
+    [clients, projects, invoices, today],
   );
   const refresh = () => qc.invalidateQueries({ queryKey: ["finance"] });
 
@@ -187,6 +189,14 @@ function Finance() {
       .catch(() => toast.error("Baixa feita, mas o e-mail de agradecimento falhou"));
   }
 
+  async function deleteInvoice(id: string) {
+    if (!window.confirm("Deseja realmente excluir este lançamento do histórico?")) return;
+    const { error } = await supabase.from("invoices").delete().eq("id", id);
+    if (error) return toast.error(error.message);
+    toast.success("Lançamento excluído");
+    refresh();
+  }
+
   return (
     <div className="space-y-6">
       <PageTitle
@@ -241,6 +251,82 @@ function Finance() {
         />
       </div>
 
+      {/* Extrato de Lançamentos & Auditoria */}
+      <Panel title="Extrato de Lançamentos & Recebimentos">
+        {invoices.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Nenhum lançamento registrado ainda.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+                <tr>
+                  <th className="p-3">Data</th>
+                  <th className="p-3">Projeto / Cliente</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3 text-right">Valor</th>
+                  {isOwner && <th className="p-3 text-right">Ações</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {invoices.map((inv: any) => {
+                  const proj = projects.find((p) => p.id === inv.project_id);
+                  const cli = clients.find((c) => c.id === proj?.client_id);
+                  const isPaid = inv.status === "paid";
+
+                  return (
+                    <tr key={inv.id} className="hover:bg-muted/30">
+                      <td className="p-3 text-xs text-muted-foreground">
+                        {new Date(inv.paid_at || inv.due_date || inv.created_at).toLocaleDateString("pt-BR")}
+                      </td>
+                      <td className="p-3">
+                        <p className="font-medium">{proj?.name || "Projeto avulso"}</p>
+                        <p className="text-xs text-muted-foreground">{cli?.full_name || cli?.email || "—"}</p>
+                      </td>
+                      <td className="p-3">
+                        {isPaid ? (
+                          <Badge variant="outline" className="border-success text-success">
+                            Pago
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" className="border-warning text-warning">
+                            Pendente
+                          </Badge>
+                        )}
+                      </td>
+                      <td className="p-3 text-right font-mono font-medium">
+                        {brl(Number(inv.amount))}
+                      </td>
+                      {isOwner && (
+                        <td className="p-3 text-right">
+                          <div className="flex justify-end gap-1">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Editar valor / data"
+                              onClick={() => setEditingInvoice(inv)}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Excluir lançamento"
+                              onClick={() => deleteInvoice(inv.id)}
+                            >
+                              <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+
       <Panel
         title="Clientes e faturas"
         action={
@@ -274,13 +360,23 @@ function Finance() {
         </p>
       </Panel>
 
+      {/* Modal de Novo Recebimento */}
       <ManualReceiptDialog
         open={receiptOpen}
         onOpenChange={setReceiptOpen}
-        clients={data?.clients ?? []}
+        clients={clients}
         projects={projects}
         onSaved={refresh}
       />
+
+      {/* Modal de Edição (Canetinha) */}
+      {editingInvoice && (
+        <EditInvoiceDialog
+          invoice={editingInvoice}
+          onClose={() => setEditingInvoice(null)}
+          onSaved={refresh}
+        />
+      )}
     </div>
   );
 }
@@ -301,16 +397,15 @@ function ManualReceiptDialog({
   const [clientId, setClientId] = useState("");
   const [projectId, setProjectId] = useState("");
   const [amount, setAmount] = useState(0);
+  const [description, setDescription] = useState("");
   const [dueDate, setDueDate] = useState(() => dateInSaoPaulo());
   const [saving, setSaving] = useState(false);
 
-  // Filtra os projetos vinculados ao cliente selecionado
   const clientProjects = useMemo(() => {
     if (!clientId) return [];
     return projects.filter((p) => p.client_id === clientId);
   }, [clientId, projects]);
 
-  // Se o cliente tem apenas 1 projeto, trava nele automaticamente
   function handleSelectClient(id: string) {
     setClientId(id);
     const related = projects.filter((p) => p.client_id === id);
@@ -345,6 +440,7 @@ function ManualReceiptDialog({
       setClientId("");
       setProjectId("");
       setAmount(0);
+      setDescription("");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Erro ao registrar recebimento");
     } finally {
@@ -364,7 +460,6 @@ function ManualReceiptDialog({
         </DialogHeader>
 
         <div className="space-y-4 py-2">
-          {/* 1. Cliente */}
           <div className="space-y-1.5">
             <Label>Cliente</Label>
             <Select value={clientId} onValueChange={handleSelectClient}>
@@ -381,18 +476,15 @@ function ManualReceiptDialog({
             </Select>
           </div>
 
-          {/* 2. Projeto Relacionado */}
           <div className="space-y-1.5">
             <Label>Projeto relacionado</Label>
             {clientProjects.length === 1 ? (
-              // 1 Projeto: travado e em cinza
               <Input
                 value={clientProjects[0]?.name ?? ""}
                 disabled
                 className="bg-muted text-muted-foreground opacity-80 cursor-not-allowed"
               />
             ) : clientProjects.length > 1 ? (
-              // 2+ Projetos: seleção aberta
               <Select value={projectId} onValueChange={setProjectId}>
                 <SelectTrigger className="bg-field">
                   <SelectValue placeholder="Selecione o projeto" />
@@ -406,7 +498,6 @@ function ManualReceiptDialog({
                 </SelectContent>
               </Select>
             ) : (
-              // Sem projeto ou sem cliente selecionado
               <Input
                 placeholder={clientId ? "Cliente sem projetos cadastrados" : "Selecione o cliente primeiro"}
                 disabled
@@ -415,7 +506,16 @@ function ManualReceiptDialog({
             )}
           </div>
 
-          {/* 3. Valor em Reais (Máscara Dinâmica) */}
+          <div className="space-y-1.5">
+            <Label>Descrição / Motivo do recebimento</Label>
+            <Input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Ex: Setup pago via PIX, Manutenção avulsa, etc."
+              className="bg-field"
+            />
+          </div>
+
           <div className="space-y-1.5">
             <Label>Valor recebido (R$)</Label>
             <CurrencyInput
@@ -426,7 +526,6 @@ function ManualReceiptDialog({
             />
           </div>
 
-          {/* 4. Data do Recebimento */}
           <div className="space-y-1.5">
             <Label>Data do recebimento</Label>
             <Input
@@ -443,6 +542,101 @@ function ManualReceiptDialog({
             </Button>
             <Button onClick={handleSave} disabled={saving}>
               {saving ? "Salvando..." : "Registrar recebimento"}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditInvoiceDialog({
+  invoice,
+  onClose,
+  onSaved,
+}: {
+  invoice: any;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [amount, setAmount] = useState(Number(invoice.amount) || 0);
+  const [dueDate, setDueDate] = useState(invoice.due_date || "");
+  const [status, setStatus] = useState(invoice.status || "paid");
+  const [saving, setSaving] = useState(false);
+
+  async function handleSave() {
+    if (amount <= 0) return toast.error("Informe um valor maior que zero.");
+    setSaving(true);
+    try {
+      const updates: any = {
+        amount,
+        due_date: dueDate,
+        status,
+        ...(status === "paid" && !invoice.paid_at ? { paid_at: new Date().toISOString() } : {}),
+      };
+
+      const { error } = await supabase.from("invoices").update(updates).eq("id", invoice.id);
+      if (error) throw error;
+
+      toast.success("Lançamento atualizado com sucesso!");
+      onSaved();
+      onClose();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Erro ao atualizar");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="border-border bg-card sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Editar lançamento / fatura</DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">
+            Ajuste o valor ou o status diretamente na base do sistema.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4 py-2">
+          <div className="space-y-1.5">
+            <Label>Valor (R$)</Label>
+            <CurrencyInput
+              value={amount}
+              onChange={setAmount}
+              className="bg-field text-base font-semibold"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label>Data</Label>
+            <Input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="bg-field"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label>Status</Label>
+            <Select value={status} onValueChange={setStatus}>
+              <SelectTrigger className="bg-field">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="paid">Pago</SelectItem>
+                <SelectItem value="pending">Pendente</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={onClose} disabled={saving}>
+              Cancelar
+            </Button>
+            <Button onClick={handleSave} disabled={saving}>
+              {saving ? "Salvando..." : "Salvar alterações"}
             </Button>
           </div>
         </div>
