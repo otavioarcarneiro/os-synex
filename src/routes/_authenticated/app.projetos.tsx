@@ -80,7 +80,23 @@ function Projects() {
                   {p.kind === "site" && <p className="text-xs text-muted-foreground">{lastCheckLabel(p.uptime_checked_at)}</p>}
                 </td>
                 <td className="p-4 font-mono">{brl(monthlyFee(p.contract_start))}<p className="text-xs text-muted-foreground">Setup {brl(Number(p.setup_price))}</p></td>
-                <td className="p-4">{p.billing_enabled ? <Badge variant="outline" className="border-success text-success">Ligada</Badge> : <Badge variant="outline" className="text-muted-foreground">Desligada</Badge>}</td>
+                <td className="p-4">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      checked={p.billing_enabled}
+                      disabled={!isOwner}
+                      onCheckedChange={async (v) => {
+                        const { error } = await supabase.from("projects").update({ billing_enabled: v }).eq("id", p.id);
+                        if (error) toast.error(error.message);
+                        else {
+                          toast.success(`Cobrança ${v ? "ligada" : "desligada"} para ${p.name}`);
+                          qc.invalidateQueries({ queryKey: ["projects"] });
+                        }
+                      }}
+                    />
+                    <span className="text-xs text-muted-foreground">{p.billing_enabled ? "Ligada" : "Desligada"}</span>
+                  </div>
+                </td>
                 <td className="p-4 text-right">
                   <div className="flex justify-end gap-1">
                     {p.kind === "site" && (
