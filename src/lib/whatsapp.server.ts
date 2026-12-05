@@ -21,8 +21,8 @@ function nowBR(): string {
 
 // Envio autenticado para o Gateway
 async function sendWhatsApp(body: Record<string, unknown>): Promise<boolean> {
-  const lovableKey = process.env.LOVABLE_API_KEY;
-  const whatsappKey = process.env.WHATSAPP_API_KEY;
+  const lovableKey = process.env["LOVABLE_API_KEY"];
+  const whatsappKey = process.env["WHATSAPP_API_KEY"];
 
   if (!lovableKey || !whatsappKey) {
     console.error("[whatsapp] Chaves de API não configuradas no ambiente do servidor.");
