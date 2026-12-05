@@ -26,6 +26,7 @@ export type Database = {
           session_key: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           browser?: string | null
           created_at?: string
@@ -56,16 +57,17 @@ export type Database = {
           actor_id: string | null
           created_at: string
           id: string
-          payload: Json
+          payload: NonNullable<Json>
           reason: string
           target_id: string | null
         }
+        ComputedFields: never
         Insert: {
           action: string
           actor_id?: string | null
           created_at?: string
           id?: string
-          payload?: Json
+          payload?: NonNullable<Json>
           reason: string
           target_id?: string | null
         }
@@ -74,7 +76,7 @@ export type Database = {
           actor_id?: string | null
           created_at?: string
           id?: string
-          payload?: Json
+          payload?: NonNullable<Json>
           reason?: string
           target_id?: string | null
         }
@@ -87,6 +89,7 @@ export type Database = {
           name: string
           slug: string
         }
+        ComputedFields: never
         Insert: {
           announcement_only?: boolean
           frozen?: boolean
@@ -105,41 +108,48 @@ export type Database = {
         Row: {
           amount: number
           created_at: string
+          description: string | null
           due_date: string
           due_notice_sent_at: string | null
           id: string
           paid_at: string | null
-          project_id: string
+          project_id: string | null
           reminder_sent_at: string | null
           sent_at: string | null
           status: string
           thanks_sent_at: string | null
+          type: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           created_at?: string
+          description?: string | null
           due_date: string
           due_notice_sent_at?: string | null
           id?: string
           paid_at?: string | null
-          project_id: string
+          project_id?: string | null
           reminder_sent_at?: string | null
           sent_at?: string | null
           status?: string
           thanks_sent_at?: string | null
+          type?: string
         }
         Update: {
           amount?: number
           created_at?: string
+          description?: string | null
           due_date?: string
           due_notice_sent_at?: string | null
           id?: string
           paid_at?: string | null
-          project_id?: string
+          project_id?: string | null
           reminder_sent_at?: string | null
           sent_at?: string | null
           status?: string
           thanks_sent_at?: string | null
+          type?: string
         }
         Relationships: [
           {
@@ -161,6 +171,7 @@ export type Database = {
           origin_key: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           admin_locked?: boolean
           attempt_token?: string | null
@@ -189,6 +200,7 @@ export type Database = {
           locked_until: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           admin_locked?: boolean
           email: string
@@ -213,6 +225,7 @@ export type Database = {
           id: string
           sender_id: string
         }
+        ComputedFields: never
         Insert: {
           body: string
           channel: string
@@ -239,6 +252,7 @@ export type Database = {
           kind: string
           title: string
         }
+        ComputedFields: never
         Insert: {
           author_id?: string
           contact?: string | null
@@ -266,6 +280,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           failed_count?: number
           locked_until?: string | null
@@ -293,6 +308,7 @@ export type Database = {
           status: Database["public"]["Enums"]["account_status"]
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           created_at?: string
@@ -328,6 +344,7 @@ export type Database = {
           title: string
           url: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -377,6 +394,7 @@ export type Database = {
           uptime_status: string
           url: string | null
         }
+        ComputedFields: never
         Insert: {
           billing_enabled?: boolean
           client_id: string
@@ -440,6 +458,7 @@ export type Database = {
           p256dh: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           auth: string
           created_at?: string
@@ -485,6 +504,7 @@ export type Database = {
           resolved_at: string | null
           user_agent: string | null
         }
+        ComputedFields: never
         Insert: {
           attempts?: number
           browser?: string | null
@@ -531,6 +551,7 @@ export type Database = {
           occurred_at: string
           project_id: string
         }
+        ComputedFields: never
         Insert: {
           event_id: string
           id?: string
@@ -571,6 +592,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           code_expires_at?: string | null
           code_hash?: string | null
@@ -626,6 +648,7 @@ export type Database = {
           role: string
           ticket_id: string
         }
+        ComputedFields: never
         Insert: {
           body: string
           created_at?: string
@@ -657,6 +680,7 @@ export type Database = {
           id: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           client_id: string
           created_at?: string
@@ -674,14 +698,21 @@ export type Database = {
       system_settings: {
         Row: {
           billing_enabled: boolean
+          finance_adjustment_balance: number
+          finance_adjustment_mrr: number
+          finance_adjustment_total: number
           id: number
           maintenance_mode: boolean
           master_pin_hash: string | null
           updated_at: string
           uptime_enabled: boolean
         }
+        ComputedFields: never
         Insert: {
           billing_enabled?: boolean
+          finance_adjustment_balance?: number
+          finance_adjustment_mrr?: number
+          finance_adjustment_total?: number
           id?: number
           maintenance_mode?: boolean
           master_pin_hash?: string | null
@@ -690,6 +721,9 @@ export type Database = {
         }
         Update: {
           billing_enabled?: boolean
+          finance_adjustment_balance?: number
+          finance_adjustment_mrr?: number
+          finance_adjustment_total?: number
           id?: number
           maintenance_mode?: boolean
           master_pin_hash?: string | null
@@ -705,6 +739,7 @@ export type Database = {
           next_allowed_at: string
           project_id: string
         }
+        ComputedFields: never
         Insert: {
           lease_token?: string | null
           lease_until?: string | null
@@ -733,6 +768,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           id?: string
           role: Database["public"]["Enums"]["app_role"]
