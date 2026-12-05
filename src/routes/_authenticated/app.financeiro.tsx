@@ -16,927 +16,748 @@ import { supabase } from "@/integrations/supabase/client";
 import { useMe } from "@/hooks/use-me";
 import { brl, monthlyFee } from "@/lib/pricing";
 import { buildClientRows, type ClientRow } from "@/lib/finance-clients";
-import { generateMonthInvoices, sendSelectedClientInvoices } from "@/lib/billing.functions";
+import { generateMonthInvoices } from "@/lib/admin.functions";
+import { sendSelectedClientInvoices } from "@/lib/selected-client-invoices.functions";
 import { PageTitle, Panel, StatCard } from "@/components/synex/ui-bits";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { CurrencyInput } from "@/components/ui/currency-input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 export const Route = createFileRoute("/_authenticated/app/financeiro")({
   head: () => ({
     meta: [
-      { title: "Financeiro — Synex OS" },
-      { name: "description", content: "Faturamento, cobrança e recebimentos da Synex." },
-      { property: "og:title", content: "Financeiro — Synex OS" },
-      { property: "og:description", content: "Faturamento, cobrança e recebimentos da Synex." },
+      { title: "Financeiro & Recorrência — Synex OS" },
+      { name: "description", content: "Fluxo de faturamento, faturas, extrato e recorrência." },
+      { property: "og:title", content: "Financeiro & Recorrência — Synex OS" },
+      { property: "og:description", content: "Fluxo de faturamento, faturas, extrato e recorrência." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
   }),
-  component: Financeiro,
+  component: Finance,
 });
 
-interface InvoiceItem {
-  id: string;
-  project_id: string | null;
-  amount: number;
-  status: string;
-  due_date: string | null;
-  paid_at: string | null;
-  notes: string | null;
-  created_at: string;
-  description: string | null;
-  type: string | null;
-}
-
-interface ProjectItem {
-  id: string;
-  name: string;
-  kind: string;
-  client_id: string;
-  billing_enabled: boolean;
-  contract_start: string;
-  setup_price: number | null;
-}
-
-interface ClientProfile {
-  id: string;
-  full_name: string | null;
-  email: string | null;
-}
-
-function Financeiro() {
-  const { data: me } = useMe();
+function Finance() {
+  const { isOwner } = useMe();
   const qc = useQueryClient();
-  const isOwner = me?.primaryRole === "owner";
 
-  const [receiptOpen, setReceiptOpen] = useState(false);
-  const [expenseOpen, setExpenseOpen] = useState(false);
-  const [editingInvoice, setEditingInvoice] = useState<InvoiceItem | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [balanceDialogOpen, setBalanceDialogOpen] = useState(false);
-
-  // Filtros do Extrato
   const [clientFilter, setClientFilter] = useState<string>("all");
   const [typeFilter, setTypeFilter] = useState<"all" | "income" | "expense">("all");
-
-  const [sendingClient, setSendingClient] = useState<string | null>(null);
+  const [newEntryOpen, setNewEntryOpen] = useState(false);
+  const [editingInvoice, setEditingInvoice] = useState<any | null>(null);
   const [selectedProjects, setSelectedProjects] = useState<Record<string, string[]>>({});
+  const [sendingClient, setSendingClient] = useState<string | null>(null);
 
-  const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
-
-  const {
-    data,
-    isError: financeIsError,
-    error: financeError,
-  } = useQuery({
-    queryKey: ["finance"],
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["finance", "v3"],
     queryFn: async () => {
-      const [invRes, projRes, settRes, clientRes] = await Promise.all([
-        supabase
-          .from("invoices")
-          .select("id,project_id,amount,status,due_date,paid_at,notes,created_at,description,type" as any)
-          .order("created_at", { ascending: false }),
+      const [clientsRes, projectsRes, invoicesRes, settingsRes] = await Promise.all([
+        supabase.from("clients").select("id, name, email, billing_active").order("name"),
         supabase
           .from("projects")
-          .select("id,name,kind,client_id,billing_enabled,contract_start,setup_price"),
+          .select("id, client_id, name, contract_date, billing_active, setup_price")
+          .order("name"),
+        supabase
+          .from("invoices")
+          .select("id, client_id, project_id, amount, status, due_date, paid_at, pix_code, created_at, description, type")
+          .order("created_at", { ascending: false }),
         supabase
           .from("system_settings")
-          .select("billing_enabled, finance_adjustment_total, finance_adjustment_mrr, finance_adjustment_balance" as any)
-          .eq("id", 1)
+          .select("finance_adjustment_total, finance_adjustment_mrr, finance_adjustment_balance")
+          .limit(1)
           .maybeSingle(),
-        supabase.from("user_roles").select("user_id").eq("role", "client"),
       ]);
 
-      if (invRes.error) throw new Error(`Falha ao carregar faturas: ${invRes.error.message}`);
-      if (projRes.error) throw new Error(`Falha ao carregar projetos: ${projRes.error.message}`);
-      if (settRes.error) {
-        console.warn("Aviso ao carregar system_settings:", settRes.error.message);
-      }
-
-      const clientIds = (clientRes.data ?? []).map((role) => role.user_id);
-      let clientProfiles = { data: [] as ClientProfile[] };
-      if (clientIds.length > 0) {
-        const res = await supabase
-          .from("profiles")
-          .select("id,full_name,email")
-          .in("id", clientIds)
-          .neq("status", "deleted");
-        if (res.data) clientProfiles.data = res.data;
-      }
+      if (clientsRes.error) throw clientsRes.error;
+      if (projectsRes.error) throw projectsRes.error;
+      if (invoicesRes.error) throw invoicesRes.error;
 
       return {
-        invoices: (invRes.data ?? []) as InvoiceItem[],
-        projects: (projRes.data ?? []) as ProjectItem[],
-        settings: (settRes.data ?? {}) as any,
-        clients: (clientProfiles.data ?? []) as ClientProfile[],
+        clients: clientsRes.data ?? [],
+        projects: projectsRes.data ?? [],
+        invoices: invoicesRes.data ?? [],
+        settings: settingsRes.data ?? {
+          finance_adjustment_total: 0,
+          finance_adjustment_mrr: 0,
+          finance_adjustment_balance: 0,
+        },
       };
     },
   });
 
-  const invoices = data?.invoices ?? [];
-  const projects = data?.projects ?? [];
   const clients = data?.clients ?? [];
+  const projects = data?.projects ?? [];
+  const invoices = data?.invoices ?? [];
+  const settings = data?.settings ?? {
+    finance_adjustment_total: 0,
+    finance_adjustment_mrr: 0,
+    finance_adjustment_balance: 0,
+  };
 
-  // Cálculos Automáticos
-  const autoMrr = projects
-    .filter((project) => project.billing_enabled)
-    .reduce((sum, project) => sum + monthlyFee(project.contract_start), 0);
-  const mrr = Math.max(0, autoMrr + Number(data?.settings?.finance_adjustment_mrr || 0));
+  const clientsMap = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
+  const projectsMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
-  // Entradas pagas (faturas normais e avulsas pagas + setups de projetos)
-  const paidInvoices = invoices
-    .filter((invoice) => invoice.status === "paid" && invoice.type !== "expense")
-    .reduce((sum, invoice) => sum + Number(invoice.amount), 0);
-  const setupsTotal = projects.reduce((sum, project) => sum + Number(project.setup_price || 0), 0);
-  const autoReceived = paidInvoices + setupsTotal;
-  const received = Math.max(0, autoReceived + Number(data?.settings?.finance_adjustment_total || 0));
+  const clientRows = useMemo<ClientRow[]>(() => {
+    return buildClientRows(clients, projects);
+  }, [clients, projects]);
 
-  // Saídas / Despesas pagas
-  const expensesPaid = invoices
-    .filter((invoice) => invoice.status === "paid" && invoice.type === "expense")
-    .reduce((sum, invoice) => sum + Number(invoice.amount), 0);
+  const totalMrrCalculated = useMemo(() => {
+    return clientRows.reduce((acc, c) => acc + c.totalMrr, 0);
+  }, [clientRows]);
 
-  // Saldo Synex (Líquido: Entradas - Saídas + Ajuste direto)
-  const autoBalance = autoReceived - expensesPaid;
-  const synexBalance = autoBalance + Number(data?.settings?.finance_adjustment_balance || 0);
+  const totalInvoicedPaid = useMemo(() => {
+    return invoices
+      .filter((inv) => inv.status === "paid" && inv.type !== "expense")
+      .reduce((acc, inv) => acc + Number(inv.amount || 0), 0);
+  }, [invoices]);
 
-  // Faturas em aberto (a receber)
-  const open = invoices.filter((invoice) => invoice.status === "pending" && invoice.type !== "expense");
+  const totalExpenses = useMemo(() => {
+    return invoices
+      .filter((inv) => inv.type === "expense")
+      .reduce((acc, inv) => acc + Number(inv.amount || 0), 0);
+  }, [invoices]);
 
-  // Filtragem do extrato
+  const totalSetups = useMemo(() => {
+    return projects.reduce((acc, p) => acc + Number(p.setup_price || 0), 0);
+  }, [projects]);
+
+  const totalGrossRevenue = useMemo(() => {
+    const base = totalInvoicedPaid + totalSetups;
+    return base + Number(settings.finance_adjustment_total || 0);
+  }, [totalInvoicedPaid, totalSetups, settings.finance_adjustment_total]);
+
+  const totalMrr = useMemo(() => {
+    return totalMrrCalculated + Number(settings.finance_adjustment_mrr || 0);
+  }, [totalMrrCalculated, settings.finance_adjustment_mrr]);
+
+  const netBalance = useMemo(() => {
+    const base = totalInvoicedPaid + totalSetups - totalExpenses;
+    return base + Number(settings.finance_adjustment_balance || 0);
+  }, [totalInvoicedPaid, totalSetups, totalExpenses, settings.finance_adjustment_balance]);
+
   const filteredInvoices = useMemo(() => {
     return invoices.filter((inv) => {
-      // Filtro de tipo (Entrada / Saída)
+      if (clientFilter !== "all" && inv.client_id !== clientFilter) return false;
       if (typeFilter === "income" && inv.type === "expense") return false;
       if (typeFilter === "expense" && inv.type !== "expense") return false;
-
-      // Filtro de cliente
-      if (clientFilter !== "all") {
-        const proj = projects.find((p) => p.id === inv.project_id);
-        if (!proj || proj.client_id !== clientFilter) {
-          return false;
-        }
-      }
-
       return true;
     });
-  }, [invoices, projects, clientFilter, typeFilter]);
+  }, [invoices, clientFilter, typeFilter]);
 
-  // Métricas do cliente selecionado (quando filtrado)
-  const selectedClientInfo = useMemo(() => {
+  const clientSpecificTotal = useMemo(() => {
     if (clientFilter === "all") return null;
-    const client = clients.find((c) => c.id === clientFilter);
-    if (!client) return null;
-
     const clientProjects = projects.filter((p) => p.client_id === clientFilter);
-    const clientProjectIds = new Set(clientProjects.map((p) => p.id));
+    const clientSetups = clientProjects.reduce((acc, p) => acc + Number(p.setup_price || 0), 0);
+    const clientPaidInvoices = invoices
+      .filter((inv) => inv.client_id === clientFilter && inv.status === "paid" && inv.type !== "expense")
+      .reduce((acc, inv) => acc + Number(inv.amount || 0), 0);
+    return clientSetups + clientPaidInvoices;
+  }, [clientFilter, projects, invoices]);
 
-    const clientInvoicesPaid = invoices
-      .filter((inv) => inv.status === "paid" && inv.type !== "expense" && clientProjectIds.has(inv.project_id || ""))
-      .reduce((sum, inv) => sum + Number(inv.amount), 0);
+  function toggleProjectSelection(clientId: string, projectId: string) {
+    setSelectedProjects((prev) => {
+      const current = prev[clientId] ?? [];
+      const exists = current.includes(projectId);
+      const next = exists ? current.filter((id) => id !== projectId) : [...current, projectId];
+      return { ...prev, [clientId]: next };
+    });
+  }
 
-    const clientSetups = clientProjects.reduce((sum, p) => sum + Number(p.setup_price || 0), 0);
-    const totalInvested = clientInvoicesPaid + clientSetups;
-
-    return {
-      name: client.full_name || client.email || "Cliente",
-      email: client.email,
-      projectCount: clientProjects.length,
-      totalInvested,
-    };
-  }, [clientFilter, clients, projects, invoices]);
-
-  const rows = useMemo(
-    () => buildClientRows(clients, projects, invoices, today),
-    [clients, projects, invoices, today],
-  );
-  const refresh = () => qc.invalidateQueries({ queryKey: ["finance"] });
-
-  async function sendClient(client: ClientRow, projectIds: string[]) {
-    const chosen = client.projects.filter((project) => projectIds.includes(project.id));
-    if (!chosen.length) return;
-    const monthlyTotal = chosen.reduce((sum, project) => sum + project.fee, 0);
-    if (
-      !window.confirm(
-        `Registrar como em aberto e enviar a fatura de ${chosen.length} projeto(s), no total de ${brl(monthlyTotal)}, para ${client.name} (${client.email})?\n\nCada confirmação registra novas faturas para os projetos selecionados, mesmo que já existam faturas neste mês.`,
-      )
-    ) {
+  async function handleSendSelected(clientId: string) {
+    const list = selectedProjects[clientId] ?? [];
+    if (list.length === 0) {
+      toast.error("Selecione pelo menos um projeto ativo para faturar.");
       return;
     }
-    setSendingClient(client.id);
+    setSendingClient(clientId);
     try {
       const result = await sendSelectedClientInvoices({
-        data: { clientId: client.id, projectIds },
+        data: { clientId, projectIds: list },
       });
       toast.success(
-        `Fatura de ${brl(result.total)} registrada em aberto e enviada para ${client.name}`,
+        `Fatura de ${brl(result.invoice.amount)} enviada com sucesso para ${result.client.name}!`
       );
-      refresh();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Erro ao enviar fatura");
+      setSelectedProjects((prev) => ({ ...prev, [clientId]: [] }));
+      void qc.invalidateQueries({ queryKey: ["finance"] });
+    } catch (e: any) {
+      toast.error(e?.message || "Falha ao registrar e enviar faturas.");
     } finally {
       setSendingClient(null);
     }
   }
 
   async function handleDeleteInvoice(id: string) {
-    if (!window.confirm("Tem certeza que deseja excluir este lançamento do extrato?")) return;
-    setDeletingId(id);
+    if (!confirm("Tem certeza que deseja excluir esta transação do extrato?")) return;
     try {
       const { error } = await supabase.from("invoices").delete().eq("id", id);
       if (error) throw error;
-      toast.success("Lançamento excluído com sucesso");
-      refresh();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Erro ao excluir lançamento");
-    } finally {
-      setDeletingId(null);
+      toast.success("Transação excluída com sucesso.");
+      void qc.invalidateQueries({ queryKey: ["finance"] });
+    } catch (e: any) {
+      toast.error(e?.message || "Erro ao excluir transação.");
     }
+  }
+
+  if (error) {
+    return (
+      <div className="space-y-4">
+        <PageTitle subtitle="Faturamento, cobrança e extrato financeiro">Financeiro</PageTitle>
+        <div className="rounded-xl border border-rose-500/20 bg-rose-500/10 p-6 text-rose-300">
+          <p className="font-semibold">Não foi possível carregar os dados do Financeiro.</p>
+          <p className="mt-1 text-xs opacity-80">{(error as Error).message}</p>
+        </div>
+      </div>
+    );
   }
 
   return (
     <div className="space-y-6">
-      <PageTitle
-        title="Financeiro & Recorrência"
-        subtitle="Mensalidade R$ 147 (contratos a partir de agosto) ou R$ 200 — virada para R$ 200 em 1º de janeiro."
-        action={
-          isOwner && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button onClick={() => setReceiptOpen(true)}>
-                <Plus className="h-4 w-4" /> Novo recebimento
-              </Button>
-              <Button variant="outline" onClick={() => setExpenseOpen(true)} className="border-border">
-                <ArrowDownRight className="h-4 w-4 text-destructive" /> Nova saída / retirada
-              </Button>
-              <Button
-                variant="outline"
-                onClick={async () => {
-                  try {
-                    const result = await generateMonthInvoices();
-                    toast.success(`${result.created} fatura(s) gerada(s)`);
-                    void qc.invalidateQueries({ queryKey: ["finance"] });
-                  } catch (error) {
-                    toast.error(error instanceof Error ? error.message : "Erro ao gerar faturas");
-                  }
-                }}
-              >
-                <Receipt className="h-4 w-4" /> Gerar faturas do mês
-              </Button>
-            </div>
-          )
-        }
-      />
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <PageTitle subtitle="Faturamento, cobrança, saldo líquido e extrato">Financeiro</PageTitle>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            onClick={() => setNewEntryOpen(true)}
+            variant="default"
+            className="gap-2 bg-primary text-primary-foreground hover:bg-primary/90"
+          >
+            <Plus className="h-4 w-4" /> Novo lançamento
+          </Button>
 
-      {financeIsError && (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive"
-        >
-          Não foi possível carregar os dados do Financeiro. Atualize a página ou verifique as
-          permissões e a conexão com o banco. Detalhe: {financeError?.message}
+          {isOwner && (
+            <Button
+              variant="outline"
+              onClick={async () => {
+                try {
+                  const result = await generateMonthInvoices();
+                  toast.success(`${result.created} fatura(s) gerada(s)`);
+                  void qc.invalidateQueries({ queryKey: ["finance"] });
+                } catch (e: any) {
+                  toast.error(e.message || "Erro ao gerar faturas");
+                }
+              }}
+            >
+              Gerar faturas do mês
+            </Button>
+          )}
         </div>
-      )}
+      </div>
 
-      {/* Cards Principais com Saldo Synex */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label="Saldo Synex"
-          value={
-            <div className="flex items-center justify-between">
-              <span className={synexBalance >= 0 ? "text-success" : "text-destructive"}>
-                {brl(synexBalance)}
-              </span>
-              {isOwner && (
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                  title="Ajustar Saldo Synex"
-                  onClick={() => setBalanceDialogOpen(true)}
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </Button>
-              )}
-            </div>
-          }
-          hint={expensesPaid > 0 ? `Líquido (descontando ${brl(expensesPaid)} de saídas)` : "Saldo em conta"}
-        />
-        <StatCard label="Recorrência mensal" value={brl(mrr)} />
-        <StatCard
-          label="Total recebido"
-          value={brl(received)}
-          hint={setupsTotal > 0 ? `Inclui ${brl(setupsTotal)} de setups` : undefined}
+          value={isLoading ? "—" : brl(netBalance)}
+          helper="Líquido em conta (entradas - saídas)"
+          icon={Wallet}
         />
         <StatCard
-          label="Em aberto"
-          value={brl(open.reduce((sum, invoice) => sum + Number(invoice.amount), 0))}
-          hint={`${open.length} fatura(s)`}
+          label="Total Recebido (Bruto)"
+          value={isLoading ? "—" : brl(totalGrossRevenue)}
+          helper={`Faturas: ${brl(totalInvoicedPaid)} | Setups: ${brl(totalSetups)}`}
+          icon={ArrowUpRight}
+        />
+        <StatCard
+          label="Despesas & Retiradas"
+          value={isLoading ? "—" : brl(totalExpenses)}
+          helper="Custos operacionais e retiradas"
+          icon={ArrowDownRight}
+        />
+        <StatCard
+          label="Recorrência Mensal (MRR)"
+          value={isLoading ? "—" : `${brl(totalMrr)}/mês`}
+          helper={`${projects.filter((p) => p.billing_active).length} sites ativos com cobrança`}
+          icon={Receipt}
         />
       </div>
 
-      {/* Extrato de Lançamentos & Auditoria */}
       <Panel
-        title="Extrato de Lançamentos"
-        action={
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Filtro por Cliente */}
-            <Select value={clientFilter} onValueChange={setClientFilter}>
-              <SelectTrigger className="h-8 w-[180px] bg-field text-xs">
-                <SelectValue placeholder="Todos os clientes" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">Todos os clientes</SelectItem>
-                {clients.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.full_name || c.email}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            {/* Filtro por Tipo */}
-            <Select value={typeFilter} onValueChange={(v: any) => setTypeFilter(v)}>
-              <SelectTrigger className="h-8 w-[140px] bg-field text-xs">
-                <SelectValue placeholder="Tipo" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">Todas as transações</SelectItem>
-                <SelectItem value="income">Apenas Entradas</SelectItem>
-                <SelectItem value="expense">Apenas Saídas</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        }
+        title="Faturamento por Cliente"
+        description="Cobrança avulsa ou consolidada para clientes com um ou mais projetos"
       >
-        {/* Banner do Cliente Selecionado */}
-        {selectedClientInfo && (
-          <div className="mb-4 flex flex-col gap-2 rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2">
-              <Filter className="h-4 w-4 text-primary" />
-              <span>
-                Filtrando por <strong>{selectedClientInfo.name}</strong> ({selectedClientInfo.projectCount} projeto(s))
-              </span>
-            </div>
-            <div className="font-mono text-sm font-semibold text-primary">
-              Total já investido na Synex: {brl(selectedClientInfo.totalInvested)}
-            </div>
-          </div>
-        )}
-
-        {filteredInvoices.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            Nenhum lançamento encontrado para os filtros selecionados.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="text-left text-xs uppercase text-muted-foreground">
-                <tr className="border-b border-border">
-                  <th className="p-3">Data</th>
-                  <th className="p-3">Tipo</th>
-                  <th className="p-3">Projeto / Vínculo</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3">Valor</th>
-                  {isOwner && <th className="p-3 text-right">Ações</th>}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+              <tr>
+                <th className="p-3">Cliente</th>
+                <th className="p-3">Projetos com cobrança ativa</th>
+                <th className="p-3 text-right">Recorrência</th>
+                <th className="p-3 text-right">Ação de cobrança</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {clientRows.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="p-6 text-center text-muted-foreground">
+                    Nenhum cliente cadastrado.
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {filteredInvoices.map((inv) => {
-                  const proj = projects.find((p) => p.id === inv.project_id);
-                  const client = proj ? clients.find((c) => c.id === proj.client_id) : null;
-                  const isExpense = inv.type === "expense";
+              )}
+              {clientRows.map((row) => {
+                const selected = selectedProjects[row.client.id] ?? [];
+                const activeCount = row.billableProjects.length;
 
-                  return (
-                    <tr key={inv.id} className="hover:bg-muted/30">
-                      <td className="p-3 text-xs text-muted-foreground">
-                        {new Date(inv.paid_at || inv.created_at).toLocaleDateString("pt-BR")}
-                      </td>
-                      <td className="p-3">
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium ${
-                            isExpense
-                              ? "bg-destructive/10 text-destructive"
-                              : "bg-success/10 text-success"
-                          }`}
-                        >
-                          {isExpense ? (
-                            <>
-                              <ArrowDownRight className="h-3 w-3" /> Saída
-                            </>
-                          ) : (
-                            <>
-                              <ArrowUpRight className="h-3 w-3" /> Entrada
-                            </>
-                          )}
+                return (
+                  <tr key={row.client.id} className="hover:bg-surface/50">
+                    <td className="p-3">
+                      <div className="font-medium text-foreground">{row.client.name}</div>
+                      <div className="text-xs text-muted-foreground">{row.client.email}</div>
+                    </td>
+                    <td className="p-3">
+                      {activeCount === 0 ? (
+                        <span className="text-xs text-muted-foreground">
+                          Nenhum projeto com cobrança ligada
                         </span>
-                      </td>
-                      <td className="p-3">
-                        <p className="font-medium">
-                          {proj ? proj.name : isExpense ? "Saída Geral / Synex" : "Recebimento Avulso"}
-                        </p>
-                        {client && (
-                          <p className="text-xs text-muted-foreground">
-                            {client.full_name || client.email}
-                          </p>
-                        )}
-                        {inv.description && (
-                          <p className="mt-0.5 text-xs font-mono text-muted-foreground">
-                            {inv.description}
-                          </p>
-                        )}
-                      </td>
-                      <td className="p-3">
-                        <Badge variant={inv.status === "paid" ? "default" : "secondary"}>
-                          {inv.status === "paid" ? "Pago" : "Pendente"}
-                        </Badge>
-                      </td>
-                      <td className="p-3 font-mono font-medium">
-                        <span className={isExpense ? "text-destructive" : "text-success"}>
-                          {isExpense ? "-" : "+"}
-                          {brl(Number(inv.amount))}
-                        </span>
-                      </td>
-                      {isOwner && (
-                        <td className="p-3 text-right">
-                          <div className="flex justify-end gap-1">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-8 w-8 p-0"
-                              title="Editar valor ou data"
-                              onClick={() => setEditingInvoice(inv)}
-                            >
-                              <Pencil className="h-4 w-4" />
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-8 w-8 p-0 text-destructive hover:text-destructive"
-                              title="Excluir lançamento"
-                              disabled={deletingId === inv.id}
-                              onClick={() => handleDeleteInvoice(inv.id)}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-
-      {/* Faturamento por Cliente */}
-      <Panel title="Clientes & Faturamento do Mês">
-        {rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nenhum cliente cadastrado.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="text-left text-xs uppercase text-muted-foreground">
-                <tr className="border-b border-border">
-                  <th className="p-4">Cliente</th>
-                  <th className="p-4">Projetos</th>
-                  <th className="p-4">Total mensal</th>
-                  <th className="p-4">Fatura atual</th>
-                  {isOwner && <th className="p-4 text-right">Ação</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {rows.map((client) => {
-                  const clientSelected = selectedProjects[client.id] ?? client.projects.map((p) => p.id);
-                  const selectedCount = clientSelected.length;
-                  const selectedTotal = client.projects
-                    .filter((p) => clientSelected.includes(p.id))
-                    .reduce((sum, p) => sum + p.fee, 0);
-
-                  return (
-                    <tr key={client.id} className="hover:bg-muted/30">
-                      <td className="p-4">
-                        <p className="font-medium">{client.name}</p>
-                        <p className="text-xs text-muted-foreground">{client.email}</p>
-                      </td>
-                      <td className="p-4">
-                        <div className="space-y-1">
-                          {client.projects.map((project) => (
-                            <label
-                              key={project.id}
-                              className="flex items-center gap-2 text-xs text-muted-foreground"
-                            >
-                              <input
-                                type="checkbox"
-                                className="rounded border-border"
-                                checked={clientSelected.includes(project.id)}
-                                onChange={(e) => {
-                                  const next = e.target.checked
-                                    ? [...clientSelected, project.id]
-                                    : clientSelected.filter((id) => id !== project.id);
-                                  setSelectedProjects((prev) => ({ ...prev, [client.id]: next }));
-                                }}
-                              />
-                              <span>
-                                {project.name} · {brl(project.fee)}
-                              </span>
-                            </label>
-                          ))}
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {row.billableProjects.map((p) => {
+                            const isChecked = selected.includes(p.id);
+                            const fee = monthlyFee(p.contract_date);
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => toggleProjectSelection(row.client.id, p.id)}
+                                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                                  isChecked
+                                    ? "border-primary bg-primary/20 text-primary-foreground font-medium"
+                                    : "border-border bg-surface text-muted-foreground hover:bg-surface/80"
+                                }`}
+                              >
+                                <span>{p.name}</span>
+                                <span className="opacity-70">({brl(fee)})</span>
+                              </button>
+                            );
+                          })}
                         </div>
-                      </td>
-                      <td className="p-4 font-mono font-medium">
-                        {brl(selectedTotal)}
-                        {selectedCount !== client.projects.length && (
-                          <span className="block text-xs font-normal text-muted-foreground">
-                            de {brl(client.monthlyTotal)}
-                          </span>
-                        )}
-                      </td>
-                      <td className="p-4">
-                        <Badge
-                          variant={
-                            client.status === "pago"
-                              ? "default"
-                              : client.status === "em_aberto"
-                                ? "destructive"
-                                : "outline"
-                          }
-                        >
-                          {client.status === "pago"
-                            ? "Pago"
-                            : client.status === "em_aberto"
-                              ? "Em aberto"
-                              : "Sem fatura"}
-                        </Badge>
-                      </td>
-                      {isOwner && (
-                        <td className="p-4 text-right">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={sendingClient === client.id || selectedCount === 0}
-                            onClick={() => sendClient(client, clientSelected)}
-                          >
-                            {sendingClient === client.id ? "Enviando..." : "Enviar fatura"}
-                          </Button>
-                        </td>
                       )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+                    </td>
+                    <td className="p-3 text-right font-medium text-foreground">
+                      {brl(row.totalMrr)}/mês
+                    </td>
+                    <td className="p-3 text-right">
+                      {activeCount > 0 ? (
+                        <Button
+                          size="sm"
+                          disabled={selected.length === 0 || sendingClient === row.client.id}
+                          onClick={() => handleSendSelected(row.client.id)}
+                          className="gap-1.5"
+                        >
+                          <Receipt className="h-3.5 w-3.5" />
+                          {sendingClient === row.client.id
+                            ? "Enviando..."
+                            : selected.length === 0
+                            ? "Selecione o projeto"
+                            : `Cobrar (${selected.length})`}
+                        </Button>
+                      ) : (
+                        <Badge variant="secondary" className="opacity-60">
+                          Cobrança desligada
+                        </Badge>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </Panel>
 
-      {/* Modais */}
-      <ManualReceiptDialog
-        open={receiptOpen}
-        onOpenChange={setReceiptOpen}
+      <Panel
+        title="Extrato de Transações & Faturas"
+        description="Histórico detalhado de recebimentos, setups, despesas e pagamentos"
+      >
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-border pb-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <Filter className="h-4 w-4 text-muted-foreground" />
+              <span className="text-xs font-medium text-muted-foreground">Cliente:</span>
+              <select
+                value={clientFilter}
+                onChange={(e) => setClientFilter(e.target.value)}
+                className="rounded-md border border-input bg-field px-2.5 py-1 text-xs text-foreground"
+              >
+                <option value="all">Todos os clientes ({invoices.length})</option>
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <Button
+                size="sm"
+                variant={typeFilter === "all" ? "default" : "outline"}
+                onClick={() => setTypeFilter("all")}
+                className="h-7 text-xs"
+              >
+                Todas
+              </Button>
+              <Button
+                size="sm"
+                variant={typeFilter === "income" ? "default" : "outline"}
+                onClick={() => setTypeFilter("income")}
+                className="h-7 text-xs text-emerald-400"
+              >
+                Entradas
+              </Button>
+              <Button
+                size="sm"
+                variant={typeFilter === "expense" ? "default" : "outline"}
+                onClick={() => setTypeFilter("expense")}
+                className="h-7 text-xs text-rose-400"
+              >
+                Saídas
+              </Button>
+            </div>
+          </div>
+
+          {clientSpecificTotal !== null && (
+            <div className="rounded-lg border border-primary/20 bg-primary/10 px-3 py-1.5 text-xs text-primary">
+              Total investido por este cliente: <strong>{brl(clientSpecificTotal)}</strong>
+            </div>
+          )}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-border text-xs uppercase text-muted-foreground">
+              <tr>
+                <th className="p-3">Data</th>
+                <th className="p-3">Tipo</th>
+                <th className="p-3">Cliente / Descrição</th>
+                <th className="p-3">Projeto</th>
+                <th className="p-3 text-right">Valor</th>
+                <th className="p-3 text-center">Status</th>
+                <th className="p-3 text-right">Ações</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {filteredInvoices.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="p-6 text-center text-muted-foreground">
+                    Nenhuma transação encontrada com os filtros selecionados.
+                  </td>
+                </tr>
+              )}
+              {filteredInvoices.map((inv) => {
+                const client = inv.client_id ? clientsMap.get(inv.client_id) : null;
+                const project = inv.project_id ? projectsMap.get(inv.project_id) : null;
+                const dateRef = inv.paid_at || inv.due_date || inv.created_at;
+                const formattedDate = dateRef ? new Date(dateRef).toLocaleDateString("pt-BR") : "—";
+                const isExpense = inv.type === "expense";
+
+                return (
+                  <tr key={inv.id} className="hover:bg-surface/50">
+                    <td className="p-3 text-xs text-muted-foreground">{formattedDate}</td>
+                    <td className="p-3">
+                      {isExpense ? (
+                        <Badge variant="outline" className="border-rose-500/30 text-rose-400 gap-1 text-[11px]">
+                          <ArrowDownRight className="h-3 w-3" /> Saída
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="border-emerald-500/30 text-emerald-400 gap-1 text-[11px]">
+                          <ArrowUpRight className="h-3 w-3" /> Entrada
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      <div className="font-medium text-foreground">
+                        {client ? client.name : isExpense ? "Despesa Synex" : "Lançamento Avulso"}
+                      </div>
+                      {inv.description && (
+                        <div className="text-xs text-muted-foreground italic">{inv.description}</div>
+                      )}
+                    </td>
+                    <td className="p-3 text-xs text-muted-foreground">{project?.name ?? "—"}</td>
+                    <td
+                      className={`p-3 text-right font-medium ${
+                        isExpense ? "text-rose-400" : "text-emerald-400"
+                      }`}
+                    >
+                      {isExpense ? `- ${brl(inv.amount)}` : `+ ${brl(inv.amount)}`}
+                    </td>
+                    <td className="p-3 text-center">
+                      <Badge
+                        variant={
+                          inv.status === "paid"
+                            ? "default"
+                            : inv.status === "pending"
+                            ? "secondary"
+                            : "outline"
+                        }
+                        className="capitalize text-xs"
+                      >
+                        {inv.status === "paid" ? "Pago" : inv.status === "pending" ? "Pendente" : inv.status}
+                      </Badge>
+                    </td>
+                    <td className="p-3 text-right">
+                      <div className="flex items-center justify-end gap-1">
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                          title="Editar lançamento"
+                          onClick={() => setEditingInvoice(inv)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 text-muted-foreground hover:text-rose-400"
+                          title="Excluir lançamento"
+                          onClick={() => handleDeleteInvoice(inv.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+
+      <NewManualEntryDialog
+        open={newEntryOpen}
+        onClose={() => setNewEntryOpen(false)}
         clients={clients}
         projects={projects}
-        onSaved={refresh}
-      />
-
-      <ExpenseReceiptDialog
-        open={expenseOpen}
-        onOpenChange={setExpenseOpen}
-        projects={projects}
-        onSaved={refresh}
       />
 
       {editingInvoice && (
         <EditInvoiceDialog
           invoice={editingInvoice}
-          projects={projects}
           onClose={() => setEditingInvoice(null)}
-          onSaved={refresh}
-        />
-      )}
-
-      {balanceDialogOpen && (
-        <AdjustBalanceDialog
-          open={balanceDialogOpen}
-          onOpenChange={setBalanceDialogOpen}
-          currentBalance={synexBalance}
-          autoBalance={autoBalance}
-          onSaved={refresh}
         />
       )}
     </div>
   );
 }
 
-function ManualReceiptDialog({
+function NewManualEntryDialog({
   open,
-  onOpenChange,
+  onClose,
   clients,
   projects,
-  onSaved,
 }: {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
-  clients: ClientProfile[];
-  projects: ProjectItem[];
-  onSaved: () => void;
+  onClose: () => void;
+  clients: any[];
+  projects: any[];
 }) {
+  const qc = useQueryClient();
+  const [entryType, setEntryType] = useState<"income" | "expense">("income");
   const [clientId, setClientId] = useState("");
   const [projectId, setProjectId] = useState("");
-  const [amount, setAmount] = useState(0);
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [amount, setAmount] = useState<number>(0);
+  const [dueDate, setDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [status, setStatus] = useState<"paid" | "pending">("paid");
   const [description, setDescription] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(false);
 
   const clientProjects = useMemo(() => {
     if (!clientId) return [];
     return projects.filter((p) => p.client_id === clientId);
-  }, [clientId, projects]);
+  }, [projects, clientId]);
 
-  const handleClientChange = (newClientId: string) => {
-    setClientId(newClientId);
-    const related = projects.filter((p) => p.client_id === newClientId);
-    if (related.length === 1 && related[0]) {
+  function handleClientChange(id: string) {
+    setClientId(id);
+    const related = projects.filter((p) => p.client_id === id);
+    if (related.length === 1) {
       setProjectId(related[0].id);
     } else {
       setProjectId("");
     }
-  };
+  }
 
-  const handleSave = async () => {
-    if (!clientId) return toast.error("Selecione o cliente.");
-    if (!projectId) return toast.error("Selecione o projeto vinculado.");
-    if (amount <= 0) return toast.error("Informe um valor maior que zero.");
+  async function handleSave() {
+    if (amount <= 0) {
+      toast.error("O valor deve ser maior que R$ 0,00");
+      return;
+    }
 
-    setSaving(true);
+    setLoading(true);
     try {
-      const { error } = await supabase.from("invoices").insert({
-        project_id: projectId,
+      const payload: any = {
         amount,
-        status: "paid",
-        due_date: date,
-        paid_at: `${date}T12:00:00.000Z`,
-        notes: "Recebimento manual registrado via Synex OS (Entrada).",
-        description: description.trim() || "Recebimento manual",
-        type: "income",
-      } as any);
+        status,
+        due_date: dueDate,
+        paid_at: status === "paid" ? dueDate : null,
+        description: description || null,
+        type: entryType,
+        client_id: clientId || null,
+        project_id: projectId || null,
+      };
 
+      const { error } = await supabase.from("invoices").insert(payload);
       if (error) throw error;
 
-      toast.success("Recebimento registrado com sucesso!");
-      onSaved();
-      onOpenChange(false);
-      setClientId("");
-      setProjectId("");
+      toast.success(
+        entryType === "expense" ? "Despesa registrada no extrato" : "Recebimento registrado com sucesso"
+      );
+      void qc.invalidateQueries({ queryKey: ["finance"] });
+      onClose();
       setAmount(0);
       setDescription("");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Erro ao registrar recebimento");
+      setClientId("");
+      setProjectId("");
+    } catch (e: any) {
+      toast.error(e?.message || "Falha ao registrar lançamento");
     } finally {
-      setSaving(false);
+      setLoading(false);
     }
-  };
+  }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="bg-card sm:max-w-[425px]">
+    <Dialog open={open} onOpenChange={onClose}>
+      <DialogContent className="bg-card sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Novo recebimento por fora</DialogTitle>
+          <DialogTitle>Novo Lançamento Financeiro</DialogTitle>
         </DialogHeader>
 
         <div className="space-y-4 pt-2">
-          <div className="space-y-1">
-            <Label>Cliente</Label>
-            <Select value={clientId} onValueChange={handleClientChange}>
-              <SelectTrigger className="bg-field">
-                <SelectValue placeholder="Selecione o cliente" />
-              </SelectTrigger>
-              <SelectContent>
-                {clients.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.full_name || c.email}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              className="flex-1"
+              variant={entryType === "income" ? "default" : "outline"}
+              onClick={() => setEntryType("income")}
+            >
+              Recebimento (Entrada)
+            </Button>
+            <Button
+              type="button"
+              className="flex-1"
+              variant={entryType === "expense" ? "destructive" : "outline"}
+              onClick={() => setEntryType("expense")}
+            >
+              Despesa (Saída)
+            </Button>
           </div>
 
-          <div className="space-y-1">
-            <Label>Projeto vinculado</Label>
-            {clientProjects.length === 1 && clientProjects[0] ? (
-              <Input
-                value={clientProjects[0].name}
-                disabled
-                className="bg-muted text-muted-foreground"
-              />
-            ) : clientProjects.length > 1 ? (
-              <Select value={projectId} onValueChange={setProjectId}>
-                <SelectTrigger className="bg-field">
-                  <SelectValue placeholder="Escolha o projeto relacionado" />
-                </SelectTrigger>
-                <SelectContent>
-                  {clientProjects.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.name}
-                    </SelectItem>
+          {entryType === "income" ? (
+            <>
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">Cliente</label>
+                <select
+                  value={clientId}
+                  onChange={(e) => handleClientChange(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-input bg-field p-2 text-sm text-foreground"
+                >
+                  <option value="">Selecione um cliente (opcional)</option>
+                  {clients.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
                   ))}
-                </SelectContent>
-              </Select>
-            ) : (
-              <Input
-                value={clientId ? "Sem projetos vinculados" : "Selecione o cliente primeiro"}
-                disabled
-                className="bg-muted text-muted-foreground"
-              />
-            )}
+                </select>
+              </div>
+
+              {clientId && (
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">Projeto Relacionado</label>
+                  {clientProjects.length === 1 ? (
+                    <Input
+                      disabled
+                      value={clientProjects[0].name}
+                      className="mt-1 bg-muted/50 text-muted-foreground cursor-not-allowed"
+                    />
+                  ) : clientProjects.length > 1 ? (
+                    <select
+                      value={projectId}
+                      onChange={(e) => setProjectId(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-input bg-field p-2 text-sm text-foreground"
+                    >
+                      <option value="">Selecione o projeto</option>
+                      {clientProjects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="mt-1 text-xs text-muted-foreground italic">
+                      Este cliente não possui projetos cadastrados.
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <div>
+              <label className="text-xs font-medium text-muted-foreground">Vincular a Cliente (opcional)</label>
+              <select
+                value={clientId}
+                onChange={(e) => handleClientChange(e.target.value)}
+                className="mt-1 w-full rounded-md border border-input bg-field p-2 text-sm text-foreground"
+              >
+                <option value="">Sem cliente (Custo interno Synex)</option>
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Valor (R$)</label>
+            <CurrencyInput
+              value={amount}
+              onChange={setAmount}
+              placeholder="R$ 0,00"
+              className="mt-1 bg-field text-base font-medium"
+            />
           </div>
 
-          <div className="space-y-1">
-            <Label>Descrição / Motivo</Label>
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Descrição / Motivo</label>
             <Input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Ex: Pagamento adiantado, setup à vista, bônus"
-              className="bg-field"
-              maxLength={150}
+              placeholder={entryType === "expense" ? "Ex: Hospedagem servidor, domínio, etc." : "Ex: Setup adiantado, serviço avulso..."}
+              className="mt-1 bg-field text-sm"
             />
           </div>
 
-          <div className="space-y-1">
-            <Label>Valor recebido (R$)</Label>
-            <CurrencyInput value={amount} onChange={setAmount} className="bg-field" />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-medium text-muted-foreground">Data</label>
+              <Input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="mt-1 bg-field text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-muted-foreground">Status</label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value as any)}
+                className="mt-1 w-full rounded-md border border-input bg-field p-2 text-sm text-foreground"
+              >
+                <option value="paid">Confirmado (Pago)</option>
+                <option value="pending">Pendente</option>
+              </select>
+            </div>
           </div>
 
-          <div className="space-y-1">
-            <Label>Data do recebimento</Label>
-            <Input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="bg-field"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
-              Cancelar
-            </Button>
-            <Button onClick={handleSave} disabled={saving}>
-              {saving ? "Registrando..." : "Registrar recebimento"}
-            </Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function ExpenseReceiptDialog({
-  open,
-  onOpenChange,
-  projects,
-  onSaved,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  projects: ProjectItem[];
-  onSaved: () => void;
-}) {
-  const [projectId, setProjectId] = useState<string>("none");
-  const [category, setCategory] = useState("Retirada Pessoal / Pró-labore");
-  const [customDescription, setCustomDescription] = useState("");
-  const [amount, setAmount] = useState(0);
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [saving, setSaving] = useState(false);
-
-  const categories = [
-    "Retirada Pessoal / Pró-labore",
-    "Hospedagem & Servidores",
-    "Ferramentas & Softwares (SaaS)",
-    "Domínios & SSL",
-    "Impostos & Taxas Bancárias",
-    "Equipamentos & Infraestrutura",
-    "Marketing & Anúncios",
-    "Outros Gastos",
-  ];
-
-  const handleSave = async () => {
-    if (amount <= 0) return toast.error("Informe um valor maior que zero.");
-
-    setSaving(true);
-    try {
-      const finalDesc = customDescription.trim()
-        ? `${category}: ${customDescription.trim()}`
-        : category;
-
-      const { error } = await supabase.from("invoices").insert({
-        project_id: projectId === "none" ? null : projectId,
-        amount,
-        status: "paid",
-        due_date: date,
-        paid_at: `${date}T12:00:00.000Z`,
-        notes: "Saída/Despesa registrada internamente no Synex OS.",
-        description: finalDesc,
-        type: "expense",
-      } as any);
-
-      if (error) throw error;
-
-      toast.success("Saída registrada no extrato!");
-      onSaved();
-      onOpenChange(false);
-      setProjectId("none");
-      setCategory("Retirada Pessoal / Pró-labore");
-      setCustomDescription("");
-      setAmount(0);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Erro ao registrar saída");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="bg-card sm:max-w-[425px]">
-        <DialogHeader>
-          <DialogTitle>Registrar saída / retirada</DialogTitle>
-        </DialogHeader>
-
-        <div className="space-y-4 pt-2">
-          <div className="space-y-1">
-            <Label>Categoria da saída</Label>
-            <Select value={category} onValueChange={setCategory}>
-              <SelectTrigger className="bg-field">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {categories.map((c) => (
-                  <SelectItem key={c} value={c}>
-                    {c}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-1">
-            <Label>Projeto vinculado (opcional)</Label>
-            <Select value={projectId} onValueChange={setProjectId}>
-              <SelectTrigger className="bg-field">
-                <SelectValue placeholder="Geral da Synex (sem projeto)" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">Geral da Synex (sem projeto)</SelectItem>
-                {projects.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-1">
-            <Label>Detalhe / Descrição</Label>
-            <Input
-              value={customDescription}
-              onChange={(e) => setCustomDescription(e.target.value)}
-              placeholder="Ex: Renovação Cloudflare, almoço, pró-labore"
-              className="bg-field"
-              maxLength={150}
-            />
-          </div>
-
-          <div className="space-y-1">
-            <Label>Valor da saída (R$)</Label>
-            <CurrencyInput value={amount} onChange={setAmount} className="bg-field" />
-          </div>
-
-          <div className="space-y-1">
-            <Label>Data do pagamento / retirada</Label>
-            <Input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="bg-field"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
-              Cancelar
-            </Button>
-            <Button onClick={handleSave} disabled={saving} variant="destructive">
-              {saving ? "Registrando..." : "Registrar saída"}
-            </Button>
-          </div>
+          <Button
+            onClick={handleSave}
+            disabled={loading}
+            className="w-full mt-2"
+          >
+            {loading ? "Salvando..." : "Registrar lançamento"}
+          </Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -945,220 +766,101 @@ function ExpenseReceiptDialog({
 
 function EditInvoiceDialog({
   invoice,
-  projects,
   onClose,
-  onSaved,
 }: {
-  invoice: InvoiceItem;
-  projects: ProjectItem[];
+  invoice: any;
   onClose: () => void;
-  onSaved: () => void;
 }) {
-  const [amount, setAmount] = useState(Number(invoice.amount) || 0);
-  const [status, setStatus] = useState(invoice.status || "paid");
-  const [type, setType] = useState(invoice.type || "income");
-  const [date, setDate] = useState(() => (invoice.due_date || invoice.created_at).slice(0, 10));
+  const qc = useQueryClient();
+  const [amount, setAmount] = useState<number>(Number(invoice.amount) || 0);
   const [description, setDescription] = useState(invoice.description || "");
-  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState<string>(invoice.status || "pending");
+  const [dueDate, setDueDate] = useState(invoice.due_date || "");
+  const [loading, setLoading] = useState(false);
 
-  const proj = projects.find((p) => p.id === invoice.project_id);
-
-  const handleSave = async () => {
-    if (amount <= 0) return toast.error("Informe um valor maior que zero.");
-
-    setSaving(true);
+  async function handleUpdate() {
+    setLoading(true);
     try {
       const { error } = await supabase
         .from("invoices")
         .update({
           amount,
+          description: description || null,
           status,
-          type,
-          due_date: date,
-          description: description.trim() || null,
-          paid_at: status === "paid" ? `${date}T12:00:00.000Z` : null,
-        } as any)
+          due_date: dueDate || null,
+          paid_at: status === "paid" ? invoice.paid_at || dueDate || new Date().toISOString() : null,
+        })
         .eq("id", invoice.id);
 
       if (error) throw error;
 
-      toast.success("Lançamento atualizado com sucesso!");
-      onSaved();
+      toast.success("Lançamento atualizado com sucesso.");
+      void qc.invalidateQueries({ queryKey: ["finance"] });
       onClose();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Erro ao atualizar lançamento");
+    } catch (e: any) {
+      toast.error(e?.message || "Erro ao atualizar lançamento.");
     } finally {
-      setSaving(false);
+      setLoading(false);
     }
-  };
+  }
 
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent className="bg-card sm:max-w-[425px]">
+      <DialogContent className="bg-card sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Editar lançamento</DialogTitle>
+          <DialogTitle>Editar Lançamento</DialogTitle>
         </DialogHeader>
 
         <div className="space-y-4 pt-2">
           <div>
-            <p className="text-xs text-muted-foreground">Vínculo</p>
-            <p className="font-medium text-foreground">
-              {proj ? proj.name : "Geral da Synex / Avulso"}
-            </p>
+            <label className="text-xs font-medium text-muted-foreground">Valor (R$)</label>
+            <CurrencyInput
+              value={amount}
+              onChange={setAmount}
+              className="mt-1 bg-field text-base font-medium"
+            />
           </div>
 
-          <div className="space-y-1">
-            <Label>Tipo de movimentação</Label>
-            <Select value={type} onValueChange={setType}>
-              <SelectTrigger className="bg-field">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="income">Entrada (+ Recebimento)</SelectItem>
-                <SelectItem value="expense">Saída (- Despesa/Retirada)</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-1">
-            <Label>Descrição / Anotação</Label>
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Descrição</label>
             <Input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Ex: Pagamento adiantado, setup, etc."
-              className="bg-field"
-              maxLength={150}
+              className="mt-1 bg-field text-sm"
             />
           </div>
 
-          <div className="space-y-1">
-            <Label>Valor (R$)</Label>
-            <CurrencyInput value={amount} onChange={setAmount} className="bg-field" />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-medium text-muted-foreground">Data</label>
+              <Input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="mt-1 bg-field text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-muted-foreground">Status</label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value)}
+                className="mt-1 w-full rounded-md border border-input bg-field p-2 text-sm text-foreground"
+              >
+                <option value="paid">Pago</option>
+                <option value="pending">Pendente</option>
+                <option value="canceled">Cancelado</option>
+              </select>
+            </div>
           </div>
 
-          <div className="space-y-1">
-            <Label>Status</Label>
-            <Select value={status} onValueChange={setStatus}>
-              <SelectTrigger className="bg-field">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="paid">Pago</SelectItem>
-                <SelectItem value="pending">Pendente (Em aberto)</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-1">
-            <Label>Data</Label>
-            <Input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="bg-field"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" onClick={onClose} disabled={saving}>
+          <div className="flex gap-2 pt-2">
+            <Button variant="outline" className="flex-1" onClick={onClose} disabled={loading}>
               Cancelar
             </Button>
-            <Button onClick={handleSave} disabled={saving}>
-              {saving ? "Salvando..." : "Salvar alterações"}
+            <Button className="flex-1" onClick={handleUpdate} disabled={loading}>
+              {loading ? "Salvando..." : "Salvar alterações"}
             </Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function AdjustBalanceDialog({
-  open,
-  onOpenChange,
-  currentBalance,
-  autoBalance,
-  onSaved,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  currentBalance: number;
-  autoBalance: number;
-  onSaved: () => void;
-}) {
-  const [targetValue, setTargetValue] = useState(currentBalance);
-  const [saving, setSaving] = useState(false);
-
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      const difference = targetValue - autoBalance;
-
-      const { error } = await (supabase.from("system_settings") as any)
-        .update({ finance_adjustment_balance: difference })
-        .eq("id", 1);
-
-      if (error) throw error;
-
-      toast.success("Saldo Synex atualizado com sucesso!");
-      onSaved();
-      onOpenChange(false);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Erro ao atualizar saldo");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleReset = async () => {
-    setSaving(true);
-    try {
-      const { error } = await (supabase.from("system_settings") as any)
-        .update({ finance_adjustment_balance: 0 })
-        .eq("id", 1);
-
-      if (error) throw error;
-
-      toast.success("Ajuste manual zerado. Saldo restaurado para o cálculo automático.");
-      onSaved();
-      onOpenChange(false);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Erro ao resetar ajuste");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="bg-card sm:max-w-[425px]">
-        <DialogHeader>
-          <DialogTitle>Ajustar Saldo Synex</DialogTitle>
-        </DialogHeader>
-
-        <div className="space-y-4 pt-2">
-          <p className="text-xs text-muted-foreground">
-            Defina o saldo líquido real que você possui agora. O sistema calcula a diferença
-            automaticamente e continua somando novos recebimentos e subtraindo novas despesas normalmente.
-          </p>
-
-          <div className="space-y-1">
-            <Label>Saldo líquido desejado (R$)</Label>
-            <CurrencyInput value={targetValue} onChange={setTargetValue} className="bg-field" />
-          </div>
-
-          <div className="flex items-center justify-between pt-2">
-            <Button variant="ghost" size="sm" onClick={handleReset} disabled={saving} className="text-xs">
-              Zerar ajuste
-            </Button>
-            <div className="flex gap-2">
-              <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
-                Cancelar
-              </Button>
-              <Button onClick={handleSave} disabled={saving}>
-                {saving ? "Salvando..." : "Salvar saldo"}
-              </Button>
-            </div>
           </div>
         </div>
       </DialogContent>
