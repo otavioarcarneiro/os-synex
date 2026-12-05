@@ -64,7 +64,7 @@ function Finance() {
       const [inv, proj, settings, roles] = await Promise.all([
         supabase
           .from("invoices")
-          .select("id,project_id,amount,due_date,status,paid_at,sent_at,created_at")
+          .select("id,project_id,amount,due_date,status,paid_at,sent_at,created_at,description")
           .order("created_at", { ascending: false }),
         supabase
           .from("projects")
@@ -284,6 +284,11 @@ function Finance() {
                       <td className="p-3">
                         <p className="font-medium">{proj?.name || "Projeto avulso"}</p>
                         <p className="text-xs text-muted-foreground">{cli?.full_name || cli?.email || "—"}</p>
+                        {inv.description && (
+                          <p className="mt-1 inline-block rounded bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
+                            {inv.description}
+                          </p>
+                        )}
                       </td>
                       <td className="p-3">
                         {isPaid ? (
@@ -305,7 +310,7 @@ function Finance() {
                             <Button
                               size="sm"
                               variant="ghost"
-                              title="Editar valor / data"
+                              title="Editar valor / data / descrição"
                               onClick={() => setEditingInvoice(inv)}
                             >
                               <Pencil className="h-4 w-4" />
@@ -427,12 +432,13 @@ function ManualReceiptDialog({
     setSaving(true);
     try {
       const nowIso = new Date().toISOString();
-      const { error } = await supabase.from("invoices").insert({
+      const { error } = await (supabase.from("invoices") as any).insert({
         project_id: projectId,
         amount: amount,
         due_date: dueDate || dateInSaoPaulo(),
         status: "paid",
         paid_at: nowIso,
+        description: description.trim() || null,
       });
 
       if (error) throw error;
@@ -565,6 +571,7 @@ function EditInvoiceDialog({
   const [amount, setAmount] = useState(Number(invoice.amount) || 0);
   const [dueDate, setDueDate] = useState(invoice.due_date || "");
   const [status, setStatus] = useState(invoice.status || "paid");
+  const [description, setDescription] = useState(invoice.description || "");
   const [saving, setSaving] = useState(false);
 
   async function handleSave() {
@@ -575,6 +582,7 @@ function EditInvoiceDialog({
         amount,
         due_date: dueDate,
         status,
+        description: description.trim() || null,
         ...(status === "paid" && !invoice.paid_at ? { paid_at: new Date().toISOString() } : {}),
       };
 
@@ -597,11 +605,21 @@ function EditInvoiceDialog({
         <DialogHeader>
           <DialogTitle>Editar lançamento / fatura</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            Ajuste o valor ou o status diretamente na base do sistema.
+            Ajuste o valor, data, status e a descrição deste lançamento.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 py-2">
+          <div className="space-y-1.5">
+            <Label>Descrição / Motivo</Label>
+            <Input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Ex: Setup pago via PIX, Ajuste de valor, etc."
+              className="bg-field"
+            />
+          </div>
+
           <div className="space-y-1.5">
             <Label>Valor (R$)</Label>
             <CurrencyInput
