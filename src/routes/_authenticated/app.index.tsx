@@ -1,10 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, AlertTriangle, FolderKanban, Users, Wallet } from "lucide-react";
+import { Activity, AlertTriangle, FolderKanban, TrendingUp, Users, Wallet } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useMe } from "@/hooks/use-me";
 import { monthlyFee, brl } from "@/lib/pricing";
 import { Panel, StatCard, UptimeLight } from "@/components/synex/ui-bits";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 export const Route = createFileRoute("/_authenticated/app/")({
   head: () => ({
@@ -20,16 +22,29 @@ export const Route = createFileRoute("/_authenticated/app/")({
   component: Dashboard,
 });
 
+function monthKeyOf(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const raw = String(value);
+  const date = raw.length <= 10 ? new Date(`${raw}T12:00:00`) : new Date(raw);
+  if (Number.isNaN(date.getTime())) return null;
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
 function Dashboard() {
   const { data: me } = useMe();
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  });
+
   const { data } = useQuery({
     queryKey: ["dashboard"],
     queryFn: async () => {
       const [projects, invoices, clients, settings] = await Promise.all([
         supabase
           .from("projects")
-          .select("id, name, kind, url, uptime_status, billing_enabled, contract_start, client_id, setup_price"),
-        supabase.from("invoices").select("amount, status, due_date, type" as any),
+          .select("id, name, kind, url, uptime_status, billing_enabled, contract_start, client_id, setup_price, created_at"),
+        supabase.from("invoices").select("id, amount, status, due_date, paid_at, created_at, type" as any),
         supabase.from("user_roles").select("user_id").eq("role", "client"),
         supabase
           .from("system_settings")
@@ -73,6 +88,31 @@ function Dashboard() {
   const sites = projects.filter((p) => p.kind === "site");
   const showMoney = me?.primaryRole === "owner" || me?.primaryRole === "partner";
   const first = me?.full_name?.split(" ")[0];
+
+  const monthOptions = useMemo(() => {
+    const list: { key: string; label: string }[] = [];
+    const now = new Date();
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      const label = d.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+      list.push({ key, label: label.charAt(0).toUpperCase() + label.slice(1) });
+    }
+    return list;
+  }, []);
+
+  const monthMetrics = useMemo(() => {
+    const started = projects.filter((p: any) => monthKeyOf(p.contract_start ?? p.created_at) === selectedMonth);
+    const paidList = (data?.invoices ?? []).filter(
+      (inv: any) =>
+        inv.status === "paid" &&
+        inv.type !== "expense" &&
+        monthKeyOf(inv.paid_at ?? inv.due_date ?? inv.created_at) === selectedMonth,
+    );
+    const setups = started.reduce((sum: number, p: any) => sum + Number(p.setup_price ?? 0), 0);
+    const faturas = paidList.reduce((sum: number, inv: any) => sum + Number(inv.amount ?? 0), 0);
+    return { started: started.length, setups, faturas, total: setups + faturas };
+  }, [projects, data?.invoices, selectedMonth]);
 
   return (
     <div className="space-y-6">
@@ -132,6 +172,59 @@ function Dashboard() {
           />
         )}
       </div>
+
+      {showMoney && (
+        <div className="rounded-xl border border-border bg-card p-4 sm:p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <TrendingUp className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold">Desempenho por mês</h2>
+                <p className="text-xs text-muted-foreground">Projetos iniciados e faturamento do período</p>
+              </div>
+            </div>
+            <div className="w-full sm:w-60">
+              <Select value={selectedMonth} onValueChange={setSelectedMonth}>
+                <SelectTrigger className="h-9 bg-field text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {monthOptions.map((opt) => (
+                    <SelectItem key={opt.key} value={opt.key} className="text-xs">
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-border bg-surface/40 p-3">
+              <p className="text-xs text-muted-foreground">Novos contratos</p>
+              <p className="mt-1 font-mono text-xl font-semibold">{monthMetrics.started}</p>
+              <p className="text-[11px] text-muted-foreground">iniciados no mês</p>
+            </div>
+            <div className="rounded-lg border border-border bg-surface/40 p-3">
+              <p className="text-xs text-muted-foreground">Setups do mês</p>
+              <p className="mt-1 font-mono text-xl font-semibold text-success">{brl(monthMetrics.setups)}</p>
+              <p className="text-[11px] text-muted-foreground">taxas de criação</p>
+            </div>
+            <div className="rounded-lg border border-border bg-surface/40 p-3">
+              <p className="text-xs text-muted-foreground">Faturas e avulsos pagos</p>
+              <p className="mt-1 font-mono text-xl font-semibold text-primary">{brl(monthMetrics.faturas)}</p>
+              <p className="text-[11px] text-muted-foreground">recebidos no período</p>
+            </div>
+            <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
+              <p className="text-xs font-medium text-primary">Rendimento total do mês</p>
+              <p className="mt-1 font-mono text-xl font-semibold">{brl(monthMetrics.total)}</p>
+              <p className="text-[11px] text-muted-foreground">setups + faturas pagas</p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {me?.department !== "juridico" && (
         <Panel title="Monitor de sites">
