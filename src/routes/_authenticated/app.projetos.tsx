@@ -1,7 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, RefreshCw, FileText, ExternalLink, Instagram, Globe, ChartColumn, Pencil } from "lucide-react";
+import {
+  Plus,
+  RefreshCw,
+  FileText,
+  ExternalLink,
+  Instagram,
+  Globe,
+  ChartColumn,
+  Pencil,
+  TrendingUp,
+} from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useMe } from "@/hooks/use-me";
@@ -18,240 +28,515 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SiteAnalytics } from "@/components/synex/site-analytics";
 
-export const Route = createFileRoute("/_authenticated/app/projetos")({ head: () => ({ meta: [{ title: "Projetos e Analytics — Synex OS" }, { name: "description", content: "Sites, projetos e métricas próprias da Synex." }, { property: "og:title", content: "Projetos e Analytics — Synex OS" }, { property: "og:description", content: "Sites, projetos e métricas próprias da Synex." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }), component: Projects });
+export const Route = createFileRoute("/_authenticated/app/projetos")({
+  head: () => ({
+    meta: [
+      { title: "Projetos e Analytics — Synex OS" },
+      { name: "description", content: "Sites, projetos e métricas próprias da Synex." },
+      { property: "og:title", content: "Projetos e Analytics — Synex OS" },
+      { property: "og:description", content: "Sites, projetos e métricas próprias da Synex." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+  }),
+  component: Projects,
+});
 
 function lastCheckLabel(iso: string | null | undefined) {
   if (!iso) return "Nunca verificado";
   const when = new Date(iso);
   const mins = Math.max(0, Math.round((Date.now() - when.getTime()) / 60000));
-  const rel = mins < 1 ? "agora" : mins < 60 ? `há ${mins} min` : mins < 1440 ? `há ${Math.floor(mins / 60)} h` : `há ${Math.floor(mins / 1440)} d`;
-  return `Última checagem: ${when.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} (${rel})`;
+  if (mins < 1) return "agora";
+  if (mins < 60) return `há ${mins}min`;
+  const hrs = Math.round(mins / 60);
+  return `há ${hrs}h`;
 }
 
 function Projects() {
-  const { data: me } = useMe();
+  const { me, isOwner, can } = useMe();
   const qc = useQueryClient();
-  const canWrite = me?.primaryRole === "owner" || (me?.primaryRole === "admin" && me.department === "execucao");
-  const isOwner = me?.primaryRole === "owner";
-  const [newOpen, setNewOpen] = useState(false);
-  const [editFor, setEditFor] = useState<string | null>(null);
-  const [docsFor, setDocsFor] = useState<string | null>(null);
-  const [analyticsFor, setAnalyticsFor] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
+  const canWrite = can("projects.write");
+  const canDelete = can("projects.delete");
 
-  const { data: projects = [] } = useQuery({
-    queryKey: ["projects"],
-    refetchInterval: 60000,
-    queryFn: async () => (await supabase.from("projects").select("*, client:profiles!projects_client_id_fkey(full_name, email)").order("project_number", { ascending: true, nullsFirst: false }).order("created_at", { ascending: false })).data ?? [],
+  const [kindFilter, setKindFilter] = useState<string>("all");
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  });
+  const [newOpen, setNewOpen] = useState(false);
+  const [docsProject, setDocsProject] = useState<string | null>(null);
+  const [analyticsProject, setAnalyticsProject] = useState<any | null>(null);
+  const [editingProject, setEditingProject] = useState<any | null>(null);
+
+  const { data: projects = [], isLoading } = useQuery({
+    queryKey: ["projects", me?.role],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("projects")
+        .select("*, clients(id, name, email, billing_active)")
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return data ?? [];
+    },
   });
 
-  async function check(id?: string) {
-    setChecking(true);
-    try { await checkUptimeNow({ data: { projectId: id } }); qc.invalidateQueries({ queryKey: ["projects"] }); toast.success("Verificação concluída"); }
-    catch (e) { toast.error(e instanceof Error ? e.message : "Erro"); } finally { setChecking(false); }
+  const { data: invoices = [] } = useQuery({
+    queryKey: ["projects-invoices", me?.role],
+    enabled: isOwner,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("invoices")
+        .select("id, amount, status, paid_at, due_date, created_at, type");
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
+
+  const monthOptions = useMemo(() => {
+    const list: { key: string; label: string } = [];
+    const now = new Date();
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      const label = d.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+      const capLabel = label.charAt(0).toUpperCase() + label.slice(1);
+      list.push({ key, label: capLabel });
+    }
+    return list;
+  }, []);
+
+  const monthMetrics = useMemo(() => {
+    const [yearStr, monthStr] = selectedMonth.split("-");
+    const year = Number(yearStr);
+    const month = Number(monthStr) - 1;
+
+    const projectsStarted = projects.filter((p: any) => {
+      const d = p.contract_date ? new Date(p.contract_date) : new Date(p.created_at);
+      return d.getFullYear() === year && d.getMonth() === month;
+    });
+
+    const monthPaidInvoices = invoices.filter((inv: any) => {
+      if (inv.status !== "paid" || inv.type === "expense") return false;
+      const ref = inv.paid_at || inv.due_date || inv.created_at;
+      if (!ref) return false;
+      const d = new Date(ref);
+      return d.getFullYear() === year && d.getMonth() === month;
+    });
+
+    const setupsFromNewProjects = projectsStarted.reduce(
+      (acc: number, p: any) => acc + (Number(p.setup_price) || 0),
+      0
+    );
+    const invoicesRevenue = monthPaidInvoices.reduce(
+      (acc: number, inv: any) => acc + (Number(inv.amount) || 0),
+      0
+    );
+
+    return {
+      projectsCount: projectsStarted.length,
+      setupsRevenue: setupsFromNewProjects,
+      invoicesRevenue,
+      totalRevenue: setupsFromNewProjects + invoicesRevenue,
+    };
+  }, [projects, invoices, selectedMonth]);
+
+  const filtered = useMemo(() => {
+    if (kindFilter === "all") return projects;
+    return projects.filter((p: any) => p.kind === kindFilter);
+  }, [projects, kindFilter]);
+
+  async function toggleBilling(proj: any, next: boolean) {
+    try {
+      const { error } = await supabase.from("projects").update({ billing_active: next }).eq("id", proj.id);
+      if (error) throw error;
+      toast.success(next ? `Cobrança ativada para ${proj.name}` : `Cobrança desativada para ${proj.name}`);
+      qc.invalidateQueries({ queryKey: ["projects"] });
+    } catch (e: any) {
+      toast.error(e.message || "Erro ao alterar cobrança");
+    }
   }
 
-  const lastOverall = projects.filter((p: any) => p.kind === "site" && p.uptime_checked_at).map((p: any) => p.uptime_checked_at as string).sort().at(-1);
+  async function triggerUptime(id: string) {
+    try {
+      const res = await checkUptimeNow({ data: { projectId: id } });
+      toast.success(res.ok ? "Uptime OK (status 200)" : `Uptime alertou: ${res.reason}`);
+      qc.invalidateQueries({ queryKey: ["projects"] });
+    } catch (e: any) {
+      toast.error(e.message || "Falha ao checar uptime");
+    }
+  }
 
   return (
-    <div>
-      <PageTitle title="Projetos & Sites" subtitle="Cada cliente pode ter vários sites e perfis de Instagram."
-        action={<div className="flex gap-2">
-          <Button variant="secondary" onClick={() => check()} disabled={checking}><RefreshCw className={checking ? "h-4 w-4 animate-spin" : "h-4 w-4"} /> Verificar uptime</Button>
-          {canWrite && <Button onClick={() => setNewOpen(true)}><Plus className="h-4 w-4" /> Novo projeto</Button>}
-        </div>} />
-      <p className="mb-3 text-xs text-muted-foreground">{lastOverall ? `Última checagem automática dos sites: ${new Date(lastOverall).toLocaleString("pt-BR")}` : "Nenhum site verificado ainda."}</p>
-      <div className="overflow-x-auto rounded-xl border border-border bg-card">
-        <table className="w-full text-sm">
-          <thead className="text-left text-xs uppercase text-muted-foreground">
-            <tr className="border-b border-border"><th className="p-4">Projeto</th><th className="p-4">Cliente</th><th className="p-4">Status</th><th className="p-4">Mensalidade</th><th className="p-4">Cobrança</th><th className="p-4" /></tr>
-          </thead>
-          <tbody>
-            {projects.length === 0 && <tr><td colSpan={6} className="p-8 text-center text-muted-foreground">Nenhum projeto cadastrado.</td></tr>}
-            {projects.map((p: any) => (
-              <tr key={p.id} className="border-b border-border last:border-0">
-                <td className="p-4">
-                  <p className="flex items-center gap-2 font-medium">{p.kind === "site" ? <Globe className="h-4 w-4 text-primary" /> : <Instagram className="h-4 w-4 text-primary" />}{p.project_number ? `#${p.project_number} · ` : ""}{p.name}</p>
-                  {p.url && <a href={p.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-xs text-muted-foreground hover:text-primary">{p.url}<ExternalLink className="h-3 w-3" /></a>}
-                  {p.instagram_handle && <p className="text-xs text-muted-foreground">@{p.instagram_handle}</p>}
-                </td>
-                <td className="p-4"><p>{p.client?.full_name || "—"}</p><p className="text-xs text-muted-foreground">{p.client?.email}</p></td>
-                <td className="p-4">{p.kind === "site" ? <UptimeLight status={p.uptime_status} /> : <Badge variant="outline">Instagram</Badge>}
-                  {p.kind === "site" && <p className="text-xs text-muted-foreground">{lastCheckLabel(p.uptime_checked_at)}</p>}
-                </td>
-                <td className="p-4 font-mono">{brl(monthlyFee(p.contract_start))}<p className="text-xs text-muted-foreground">Setup {brl(Number(p.setup_price))}</p></td>
-                <td className="p-4">
-                  <div className="flex items-center gap-2">
-                    <Switch
-                      checked={p.billing_enabled}
-                      disabled={!isOwner}
-                      onCheckedChange={async (v) => {
-                        const { error } = await supabase.from("projects").update({ billing_enabled: v }).eq("id", p.id);
-                        if (error) toast.error(error.message);
-                        else {
-                          toast.success(`Cobrança ${v ? "ligada" : "desligada"} para ${p.name}`);
-                          qc.invalidateQueries({ queryKey: ["projects"] });
-                        }
-                      }}
-                    />
-                    <span className="text-xs text-muted-foreground">{p.billing_enabled ? "Ligada" : "Desligada"}</span>
-                  </div>
-                </td>
-                <td className="p-4 text-right">
-                  <div className="flex justify-end gap-1">
-                    {p.kind === "site" && (
-                      <Button size="sm" variant="ghost" onClick={() => setAnalyticsFor(p.id)} title="Métricas próprias do site">
-                        <ChartColumn className="h-4 w-4" />
-                      </Button>
-                    )}
-                    <Button size="sm" variant="ghost" onClick={() => setDocsFor(p.id)} title="Documentos e relatórios"><FileText className="h-4 w-4" /></Button>
-                    {canWrite && <Button size="sm" variant="ghost" onClick={() => setEditFor(p.id)} title="Editar projeto"><Pencil className="h-4 w-4" /></Button>}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <PageTitle subtitle="Gerenciamento de sites, perfis e relatórios por cliente">
+            Projetos & Sites
+          </PageTitle>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canWrite && (
+            <Button onClick={() => setNewOpen(true)} className="gap-2">
+              <Plus className="h-4 w-4" /> Novo projeto
+            </Button>
+          )}
+        </div>
       </div>
 
-      <NewProjectDialog open={newOpen} onOpenChange={setNewOpen} onCreated={(id) => check(id)} />
-      {editFor && <EditProjectDialog project={projects.find((p: any) => p.id === editFor)} onClose={() => setEditFor(null)} isOwner={isOwner} />}
-      {docsFor && <DocsDialog projectId={docsFor} onClose={() => setDocsFor(null)} canWrite={canWrite} canDelete={isOwner} />}
-      {analyticsFor && (
-        <SiteAnalyticsDialog
-          project={projects.find((p: any) => p.id === analyticsFor)}
-          onClose={() => setAnalyticsFor(null)}
+      {isOwner && (
+        <div className="rounded-xl border border-primary/20 bg-card/60 p-4 backdrop-blur-sm sm:p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <TrendingUp className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">Desempenho por Mês</h3>
+                <p className="text-xs text-muted-foreground">Projetos iniciados e faturamento consolidado</p>
+              </div>
+            </div>
+            <div className="w-full sm:w-56">
+              <Select value={selectedMonth} onValueChange={setSelectedMonth}>
+                <SelectTrigger className="h-9 bg-field text-xs">
+                  <SelectValue placeholder="Selecione o mês" />
+                </SelectTrigger>
+                <SelectContent className="bg-popover text-popover-foreground">
+                  {monthOptions.map((opt) => (
+                    <SelectItem key={opt.key} value={opt.key} className="text-xs">
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-border/60 bg-surface/50 p-3">
+              <span className="text-xs text-muted-foreground">Novos contratos</span>
+              <p className="mt-1 text-xl font-bold text-foreground">{monthMetrics.projectsCount}</p>
+              <span className="text-[11px] text-muted-foreground">iniciados no mês</span>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-surface/50 p-3">
+              <span className="text-xs text-muted-foreground">Setups do mês</span>
+              <p className="mt-1 text-xl font-bold text-emerald-400">{brl(monthMetrics.setupsRevenue)}</p>
+              <span className="text-[11px] text-muted-foreground">taxas de criação</span>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-surface/50 p-3">
+              <span className="text-xs text-muted-foreground">Faturas e avulsos pagos</span>
+              <p className="mt-1 text-xl font-bold text-primary">{brl(monthMetrics.invoicesRevenue)}</p>
+              <span className="text-[11px] text-muted-foreground">recebidos no período</span>
+            </div>
+            <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
+              <span className="text-xs font-medium text-primary">Rendimento total do mês</span>
+              <p className="mt-1 text-xl font-bold text-foreground">{brl(monthMetrics.totalRevenue)}</p>
+              <span className="text-[11px] text-muted-foreground">setups + faturas pagas</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-muted-foreground">Filtrar:</span>
+        <Button
+          size="sm"
+          variant={kindFilter === "all" ? "default" : "outline"}
+          onClick={() => setKindFilter("all")}
+        >
+          Todos ({projects.length})
+        </Button>
+        <Button
+          size="sm"
+          variant={kindFilter === "site" ? "default" : "outline"}
+          onClick={() => setKindFilter("site")}
+        >
+          Sites
+        </Button>
+        <Button
+          size="sm"
+          variant={kindFilter === "instagram" ? "default" : "outline"}
+          onClick={() => setKindFilter("instagram")}
+        >
+          Instagram
+        </Button>
+      </div>
+
+      <div className="overflow-hidden rounded-xl border border-border bg-card">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-border bg-surface text-xs font-semibold uppercase text-muted-foreground">
+              <tr>
+                <th className="p-3">Projeto</th>
+                <th className="p-3">Cliente</th>
+                <th className="p-3">Tipo</th>
+                <th className="p-3">Uptime</th>
+                <th className="p-3">Cobrança</th>
+                <th className="p-3">Setup / Mensal</th>
+                <th className="p-3 text-right">Ações</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {isLoading && (
+                <tr>
+                  <td colSpan={7} className="p-6 text-center text-muted-foreground">
+                    Carregando projetos...
+                  </td>
+                </tr>
+              )}
+              {!isLoading && filtered.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="p-6 text-center text-muted-foreground">
+                    Nenhum projeto encontrado.
+                  </td>
+                </tr>
+              )}
+              {filtered.map((p: any) => {
+                const fee = monthlyFee(p.contract_date);
+                return (
+                  <tr key={p.id} className="hover:bg-surface/50">
+                    <td className="p-3">
+                      <div className="font-medium text-foreground">{p.name}</div>
+                      {p.url && (
+                        <a
+                          href={p.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          {p.url.replace(/^https?:\/\//, "")}
+                        </a>
+                      )}
+                    </td>
+                    <td className="p-3 text-muted-foreground">{p.clients?.name ?? "—"}</td>
+                    <td className="p-3">
+                      <Badge variant="outline" className="gap-1 capitalize">
+                        {p.kind === "site" ? (
+                          <Globe className="h-3 w-3 text-primary" />
+                        ) : (
+                          <Instagram className="h-3 w-3 text-amber-400" />
+                        )}
+                        {p.kind}
+                      </Badge>
+                    </td>
+                    <td className="p-3">
+                      {p.kind === "site" && p.url ? (
+                        <div className="flex items-center gap-2">
+                          <UptimeLight status={p.uptime_status} />
+                          <span className="text-xs capitalize text-muted-foreground">
+                            {p.uptime_status === "up" ? "Online" : p.uptime_status === "down" ? "Fora" : "Pendente"}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground">
+                            ({lastCheckLabel(p.last_uptime_check)})
+                          </span>
+                          {canWrite && (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-6 w-6"
+                              title="Checar uptime agora"
+                              onClick={() => triggerUptime(p.id)}
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                            </Button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      {canWrite ? (
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            checked={Boolean(p.billing_active)}
+                            onCheckedChange={(val) => toggleBilling(p, val)}
+                          />
+                          <span
+                            className={`text-xs font-medium ${
+                              p.billing_active ? "text-emerald-400" : "text-muted-foreground"
+                            }`}
+                          >
+                            {p.billing_active ? "Ativa" : "Desligada"}
+                          </span>
+                        </div>
+                      ) : (
+                        <Badge variant={p.billing_active ? "default" : "secondary"}>
+                          {p.billing_active ? "Ativa" : "Desligada"}
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="p-3 text-xs">
+                      <div>Setup: {brl(p.setup_price ?? 0)}</div>
+                      <div className="text-muted-foreground">Mensal: {brl(fee)}/mês</div>
+                    </td>
+                    <td className="p-3 text-right">
+                      <div className="flex items-center justify-end gap-1">
+                        {p.kind === "site" && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setAnalyticsProject(p)}
+                            className="gap-1 text-xs"
+                            title="Métricas próprias da Synex"
+                          >
+                            <ChartColumn className="h-3.5 w-3.5" /> Métricas
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setDocsProject(p.id)}
+                          className="gap-1 text-xs"
+                        >
+                          <FileText className="h-3.5 w-3.5" /> Docs
+                        </Button>
+                        {canWrite && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setEditingProject(p)}
+                            className="gap-1 text-xs"
+                          >
+                            <Pencil className="h-3.5 w-3.5" /> Editar
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <NewProjectDialog open={newOpen} onClose={() => setNewOpen(false)} />
+      {editingProject && (
+        <EditProjectDialog
+          project={editingProject}
+          onClose={() => setEditingProject(null)}
+          canDelete={canDelete}
         />
       )}
+      <DocsDialog
+        projectId={docsProject}
+        onClose={() => setDocsProject(null)}
+        canWrite={canWrite}
+        canDelete={canDelete}
+      />
+      <SiteAnalyticsDialog
+        project={analyticsProject}
+        onClose={() => setAnalyticsProject(null)}
+      />
     </div>
   );
 }
 
-function EditProjectDialog({ project, onClose, isOwner }: { project: any | null; onClose: () => void; isOwner: boolean }) {
+function EditProjectDialog({
+  project,
+  onClose,
+  canDelete,
+}: {
+  project: any;
+  onClose: () => void;
+  canDelete: boolean;
+}) {
   const qc = useQueryClient();
-  const [saving, setSaving] = useState(false);
-  const [clients, setClients] = useState<{ id: string; full_name: string | null; email: string | null }[]>([]);
-  const [f, setF] = useState({
-    client_id: "", name: "", kind: "site", url: "", instagram_handle: "",
-    publish_status: "em_desenvolvimento", setup_price: 0, contract_start: "",
-    billing_enabled: false, is_ecommerce: false, google_drive_url: "",
-  });
-
-  useEffect(() => {
-    if (!project) return;
-    setF({
-      client_id: project.client_id ?? "",
-      name: project.name ?? "",
-      kind: project.kind ?? "site",
-      url: project.url ?? "",
-      instagram_handle: project.instagram_handle ?? "",
-      publish_status: project.publish_status ?? "em_desenvolvimento",
-      setup_price: Number(project.setup_price ?? 0),
-      contract_start: project.contract_start ?? "",
-      billing_enabled: !!project.billing_enabled,
-      is_ecommerce: !!project.is_ecommerce,
-      google_drive_url: project.google_drive_url ?? "",
-    });
-  }, [project?.id]);
-
-  useEffect(() => {
-    if (!project) return;
-    let active = true;
-    async function loadClients() {
-      const { data: roles } = await supabase.from("user_roles").select("user_id").in("role", ["client", "owner"]);
-      const ids = (roles ?? []).map((x) => x.user_id);
-      if (!ids.length) return;
-      const { data } = await supabase.from("profiles").select("id, full_name, email").in("id", ids).neq("status", "deleted");
-      if (active) setClients(data ?? []);
-    }
-    loadClients();
-    return () => { active = false; };
-  }, [project?.id]);
+  const [name, setName] = useState(project.name ?? "");
+  const [url, setUrl] = useState(project.url ?? "");
+  const [instagram, setInstagram] = useState(project.instagram_handle ?? "");
+  const [setupPrice, setSetupPrice] = useState<number>(Number(project.setup_price) || 0);
+  const [contractDate, setContractDate] = useState(project.contract_date ?? "");
+  const [billingActive, setBillingActive] = useState(Boolean(project.billing_active));
+  const [loading, setLoading] = useState(false);
 
   async function save() {
-    if (!project) return;
-    if (!f.client_id || f.name.trim().length < 2) return toast.error("Selecione o cliente e informe um nome válido.");
-    const setupPrice = Number(f.setup_price);
-    if (!Number.isFinite(setupPrice) || setupPrice < 0) return toast.error("Informe um valor de setup válido.");
-    if (!f.contract_start) return toast.error("Informe o início do contrato.");
-
-    if (f.url.trim()) {
-      try {
-        const parsed = new URL(f.url.trim());
-        if (!["http:", "https:"].includes(parsed.protocol)) throw new Error();
-      } catch { return toast.error("Informe uma URL válida começando com https://"); }
+    setLoading(true);
+    try {
+      const { error } = await supabase
+        .from("projects")
+        .update({
+          name,
+          url: url || null,
+          instagram_handle: instagram || null,
+          setup_price: setupPrice,
+          contract_date: contractDate || null,
+          billing_active: billingActive,
+        })
+        .eq("id", project.id);
+      if (error) throw error;
+      toast.success("Projeto atualizado com sucesso");
+      qc.invalidateQueries({ queryKey: ["projects"] });
+      onClose();
+    } catch (e: any) {
+      toast.error(e.message || "Erro ao atualizar projeto");
+    } finally {
+      setLoading(false);
     }
+  }
 
-    if (f.google_drive_url.trim()) {
-      try {
-        const parsed = new URL(f.google_drive_url.trim());
-        if (parsed.protocol !== "https:") throw new Error();
-      } catch { return toast.error("O link do Google Drive deve ser uma URL HTTPS válida."); }
+  async function remove() {
+    if (!confirm(`Remover projeto "${project.name}"? Essa ação é permanente.`)) return;
+    setLoading(true);
+    try {
+      const { error } = await supabase.from("projects").delete().eq("id", project.id);
+      if (error) throw error;
+      toast.success("Projeto removido");
+      qc.invalidateQueries({ queryKey: ["projects"] });
+      onClose();
+    } catch (e: any) {
+      toast.error(e.message || "Erro ao remover");
+    } finally {
+      setLoading(false);
     }
-
-    setSaving(true);
-    const updates = {
-      client_id: f.client_id,
-      name: f.name.trim(),
-      kind: f.kind,
-      url: f.url.trim() || null,
-      instagram_handle: f.instagram_handle.trim().replace(/^@+/, "") || null,
-      publish_status: f.publish_status.trim() || "em_desenvolvimento",
-      setup_price: setupPrice,
-      contract_start: f.contract_start,
-      is_ecommerce: f.kind === "site" && f.is_ecommerce,
-      google_drive_url: f.google_drive_url.trim() || null,
-      ...(isOwner ? { billing_enabled: f.billing_enabled } : {}),
-    };
-
-    const { error } = await supabase.from("projects").update(updates).eq("id", project.id);
-    setSaving(false);
-    if (error) return toast.error(error.message);
-
-    toast.success("Projeto atualizado");
-    qc.invalidateQueries({ queryKey: ["projects"] });
-    onClose();
   }
 
   return (
     <Dialog open onOpenChange={onClose}>
       <DialogContent className="bg-card">
-        <DialogHeader><DialogTitle>Editar projeto</DialogTitle></DialogHeader>
+        <DialogHeader>
+          <DialogTitle>Editar Projeto</DialogTitle>
+        </DialogHeader>
         <div className="space-y-3">
-          <div className="space-y-1"><Label>Cliente</Label>
-            <Select value={f.client_id} onValueChange={(v) => setF({ ...f, client_id: v })}>
-              <SelectTrigger className="bg-field"><SelectValue placeholder="Selecione o cliente" /></SelectTrigger>
-              <SelectContent>{clients.map((c) => <SelectItem key={c.id} value={c.id}>{c.full_name || c.email}</SelectItem>)}</SelectContent>
-            </Select></div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1"><Label>Nome</Label><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} className="bg-field" maxLength={120} /></div>
-            <div className="space-y-1"><Label>Tipo</Label>
-              <Select value={f.kind} onValueChange={(v) => setF({ ...f, kind: v })}>
-                <SelectTrigger className="bg-field"><SelectValue /></SelectTrigger>
-                <SelectContent><SelectItem value="site">Site</SelectItem><SelectItem value="instagram">Instagram</SelectItem></SelectContent>
-              </Select></div>
+          <div>
+            <Label>Nome do projeto</Label>
+            <Input value={name} onChange={(e) => setName(e.target.value)} className="bg-field" />
           </div>
-          <div className="space-y-1"><Label>URL oficial</Label><Input value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder="https://" className="bg-field" /></div>
-          <div className="space-y-1"><Label>Perfil do Instagram</Label><Input value={f.instagram_handle} onChange={(e) => setF({ ...f, instagram_handle: e.target.value })} placeholder="@perfil" className="bg-field" /></div>
-          <div className="space-y-1"><Label>Status de publicação</Label><Input value={f.publish_status} onChange={(e) => setF({ ...f, publish_status: e.target.value })} placeholder="em_desenvolvimento" className="bg-field" /></div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1"><Label>Setup (R$)</Label><CurrencyInput value={f.setup_price} onChange={(v) => setF({ ...f, setup_price: v })} className="bg-field" /></div>
-            <div className="space-y-1"><Label>Início do contrato</Label><Input type="date" value={f.contract_start} onChange={(e) => setF({ ...f, contract_start: e.target.value })} className="bg-field" /></div>
+          <div>
+            <Label>URL</Label>
+            <Input value={url} onChange={(e) => setUrl(e.target.value)} className="bg-field" />
           </div>
-
-          <div className="space-y-1">
-            <Label>Link da pasta Google Drive (opcional)</Label>
-            <Input value={f.google_drive_url} onChange={(e) => setF({ ...f, google_drive_url: e.target.value })} placeholder="https://drive.google.com/..." className="bg-field" />
-            <p className="text-xs text-muted-foreground">Deixe vazio para remover o link salvo.</p>
+          <div>
+            <Label>Instagram (@handle)</Label>
+            <Input value={instagram} onChange={(e) => setInstagram(e.target.value)} className="bg-field" />
           </div>
-
-          <label className="flex items-center justify-between text-sm">E-commerce<Switch checked={f.is_ecommerce} onCheckedChange={(v) => setF({ ...f, is_ecommerce: v })} disabled={f.kind !== "site"} /></label>
-          {isOwner && <label className="flex items-center justify-between text-sm">Cobrança de mensalidade ligada<Switch checked={f.billing_enabled} onCheckedChange={(v) => setF({ ...f, billing_enabled: v })} /></label>}
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" onClick={onClose} disabled={saving}>Cancelar</Button>
-            <Button onClick={save} disabled={saving}>{saving ? "Salvando..." : "Salvar alterações"}</Button>
+          <div>
+            <Label>Valor do Setup (R$)</Label>
+            <CurrencyInput value={setupPrice} onChange={setSetupPrice} className="bg-field" />
+          </div>
+          <div>
+            <Label>Data de contrato</Label>
+            <Input
+              type="date"
+              value={contractDate}
+              onChange={(e) => setContractDate(e.target.value)}
+              className="bg-field"
+            />
+          </div>
+          <label className="flex items-center justify-between text-sm">
+            Cobrança ativa
+            <Switch checked={billingActive} onCheckedChange={setBillingActive} />
+          </label>
+          <div className="flex gap-2 pt-2">
+            <Button className="flex-1" onClick={save} disabled={loading}>
+              Salvar alterações
+            </Button>
+            {canDelete && (
+              <Button variant="destructive" onClick={remove} disabled={loading}>
+                Excluir
+              </Button>
+            )}
           </div>
         </div>
       </DialogContent>
@@ -259,97 +544,251 @@ function EditProjectDialog({ project, onClose, isOwner }: { project: any | null;
   );
 }
 
-function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (v: boolean) => void; onCreated: (id: string) => void }) {
+function NewProjectDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const qc = useQueryClient();
-  const [f, setF] = useState({ client_id: "", name: "", kind: "site", url: "", instagram_handle: "", setup_price: 0, contract_start: new Date().toISOString().slice(0, 10), is_ecommerce: false });
   const { data: clients = [] } = useQuery({
-    queryKey: ["clients"], enabled: open,
+    queryKey: ["clients-all"],
     queryFn: async () => {
-      const { data: r } = await supabase.from("user_roles").select("user_id").in("role", ["client", "owner"]);
-      const ids = (r ?? []).map((x) => x.user_id);
-      if (!ids.length) return [];
-      return (await supabase.from("profiles").select("id, full_name, email").in("id", ids).neq("status", "deleted")).data ?? [];
+      const { data } = await supabase.from("clients").select("id, name").order("name");
+      return data ?? [];
     },
   });
+
+  const [f, setF] = useState({
+    clientId: "",
+    name: "",
+    kind: "site",
+    url: "",
+    instagram: "",
+    setupPrice: 0,
+    contractDate: new Date().toISOString().slice(0, 10),
+    is_ecommerce: false,
+  });
+
+  useEffect(() => {
+    if (open && clients.length > 0 && !f.clientId) {
+      setF((prev) => ({ ...prev, clientId: clients[0].id }));
+    }
+  }, [open, clients, f.clientId]);
+
   async function save() {
-    if (!f.client_id || f.name.trim().length < 2) return toast.error("Selecione o cliente e informe o nome.");
-    if (f.kind === "site" && f.url && !/^https?:\/\//.test(f.url)) return toast.error("A URL deve começar com https://");
-    const { error, data: created } = await supabase.from("projects").insert({
-      client_id: f.client_id, name: f.name.trim(), kind: f.kind, url: f.url || null, instagram_handle: f.instagram_handle.replace("@", "") || null,
-      setup_price: Number(f.setup_price) || 0, contract_start: f.contract_start, is_ecommerce: f.kind === "site" && f.is_ecommerce,
-    }).select("id").single();
-    if (error) return toast.error(error.message);
-    toast.success("Projeto criado (cobrança desligada por padrão)");
-    qc.invalidateQueries({ queryKey: ["projects"] });
-    onOpenChange(false);
-    if (created && f.kind === "site") onCreated(created.id);
+    if (!f.clientId || !f.name) return toast.error("Cliente e nome são obrigatórios");
+    try {
+      const { error } = await supabase.from("projects").insert({
+        client_id: f.clientId,
+        name: f.name,
+        kind: f.kind,
+        url: f.url || null,
+        instagram_handle: f.instagram || null,
+        setup_price: Number(f.setupPrice) || 0,
+        contract_date: f.contractDate || null,
+        is_ecommerce: f.is_ecommerce,
+        billing_active: false,
+      });
+      if (error) throw error;
+      toast.success("Projeto criado");
+      qc.invalidateQueries({ queryKey: ["projects"] });
+      onClose();
+    } catch (e: any) {
+      toast.error(e.message || "Erro ao criar projeto");
+    }
   }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onClose}>
       <DialogContent className="bg-card">
-        <DialogHeader><DialogTitle>Novo projeto</DialogTitle></DialogHeader>
+        <DialogHeader>
+          <DialogTitle>Novo Projeto</DialogTitle>
+        </DialogHeader>
         <div className="space-y-3">
-          <div className="space-y-1"><Label>Cliente</Label>
-            <Select value={f.client_id} onValueChange={(v) => setF({ ...f, client_id: v })}>
-              <SelectTrigger className="bg-field"><SelectValue placeholder={clients.length ? "Selecione" : "Cadastre um cliente na Área Restrita"} /></SelectTrigger>
-              <SelectContent>{clients.map((c) => <SelectItem key={c.id} value={c.id}>{c.full_name || c.email}</SelectItem>)}</SelectContent>
-            </Select></div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1"><Label>Nome</Label><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} className="bg-field" maxLength={120} /></div>
-            <div className="space-y-1"><Label>Tipo</Label>
-              <Select value={f.kind} onValueChange={(v) => setF({ ...f, kind: v })}>
-                <SelectTrigger className="bg-field"><SelectValue /></SelectTrigger>
-                <SelectContent><SelectItem value="site">Site</SelectItem><SelectItem value="instagram">Instagram</SelectItem></SelectContent>
-              </Select></div>
+          <div>
+            <Label>Cliente</Label>
+            <select
+              value={f.clientId}
+              onChange={(e) => setF({ ...f, clientId: e.target.value })}
+              className="w-full rounded-md border border-input bg-field p-2 text-sm"
+            >
+              {clients.map((c: any) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
           </div>
-          {f.kind === "site"
-            ? <div className="space-y-1"><Label>URL oficial</Label><Input value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder="https://" className="bg-field" /></div>
-            : <div className="space-y-1"><Label>Perfil do Instagram</Label><Input value={f.instagram_handle} onChange={(e) => setF({ ...f, instagram_handle: e.target.value })} placeholder="@perfil" className="bg-field" /></div>}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1"><Label>Setup (R$)</Label><CurrencyInput value={f.setup_price} onChange={(v) => setF({ ...f, setup_price: v })} className="bg-field" /></div>
-            <div className="space-y-1"><Label>Início do contrato</Label><Input type="date" value={f.contract_start} onChange={(e) => setF({ ...f, contract_start: e.target.value })} className="bg-field" /></div>
+          <div>
+            <Label>Nome do projeto</Label>
+            <Input
+              value={f.name}
+              onChange={(e) => setF({ ...f, name: e.target.value })}
+              placeholder="Ex: Landing Page Synex"
+              className="bg-field"
+            />
           </div>
-          <p className="text-xs text-muted-foreground">Mensalidade calculada: <span className="font-mono">{brl(monthlyFee(f.contract_start))}</span></p>
-          {f.kind === "site" && <label className="flex items-center justify-between text-sm">E-commerce<Switch checked={f.is_ecommerce} onCheckedChange={(v) => setF({ ...f, is_ecommerce: v })} /></label>}
-          <Button className="w-full" onClick={save}>Criar projeto</Button>
+          <div>
+            <Label>Tipo</Label>
+            <select
+              value={f.kind}
+              onChange={(e) => setF({ ...f, kind: e.target.value })}
+              className="w-full rounded-md border border-input bg-field p-2 text-sm"
+            >
+              <option value="site">Site</option>
+              <option value="instagram">Instagram</option>
+            </select>
+          </div>
+          {f.kind === "site" ? (
+            <div>
+              <Label>URL (com https://)</Label>
+              <Input
+                value={f.url}
+                onChange={(e) => setF({ ...f, url: e.target.value })}
+                placeholder="https://exemplo.com.br"
+                className="bg-field"
+              />
+            </div>
+          ) : (
+            <div>
+              <Label>Handle do Instagram</Label>
+              <Input
+                value={f.instagram}
+                onChange={(e) => setF({ ...f, instagram: e.target.value })}
+                placeholder="@cliente"
+                className="bg-field"
+              />
+            </div>
+          )}
+          <div>
+            <Label>Valor do Setup (R$)</Label>
+            <CurrencyInput
+              value={f.setupPrice}
+              onChange={(v) => setF({ ...f, setupPrice: v })}
+              className="bg-field"
+            />
+          </div>
+          <div>
+            <Label>Data do Contrato</Label>
+            <Input
+              type="date"
+              value={f.contractDate}
+              onChange={(e) => setF({ ...f, contractDate: e.target.value })}
+              className="bg-field"
+            />
+          </div>
+          {f.kind === "site" && (
+            <label className="flex items-center justify-between text-sm">
+              E-commerce
+              <Switch
+                checked={f.is_ecommerce}
+                onCheckedChange={(v) => setF({ ...f, is_ecommerce: v })}
+              />
+            </label>
+          )}
+          <Button className="w-full" onClick={save}>
+            Criar projeto
+          </Button>
         </div>
       </DialogContent>
     </Dialog>
   );
 }
 
-function DocsDialog({ projectId, onClose, canWrite, canDelete }: { projectId: string | null; onClose: () => void; canWrite: boolean; canDelete: boolean }) {
+function DocsDialog({
+  projectId,
+  onClose,
+  canWrite,
+  canDelete,
+}: {
+  projectId: string | null;
+  onClose: () => void;
+  canWrite: boolean;
+  canDelete: boolean;
+}) {
   const qc = useQueryClient();
-  const [title, setTitle] = useState(""); const [url, setUrl] = useState(""); const [kind, setKind] = useState("relatorio");
+  const [title, setTitle] = useState("");
+  const [url, setUrl] = useState("");
+  const [kind, setKind] = useState("relatorio");
   const { data: docs = [] } = useQuery({
-    queryKey: ["docs", projectId], enabled: !!projectId,
-    queryFn: async () => projectId ? (await supabase.from("project_documents").select("*").eq("project_id", projectId).order("created_at", { ascending: false })).data ?? [] : [],
+    queryKey: ["docs", projectId],
+    enabled: !!projectId,
+    queryFn: async () =>
+      projectId
+        ? (
+            await supabase
+              .from("project_documents")
+              .select("*")
+              .eq("project_id", projectId)
+              .order("created_at", { ascending: false })
+          ).data ?? []
+        : [],
   });
+
   return (
     <Dialog open onOpenChange={onClose}>
       <DialogContent className="bg-card">
-        <DialogHeader><DialogTitle>Documentos & Relatórios</DialogTitle></DialogHeader>
+        <DialogHeader>
+          <DialogTitle>Documentos & Relatórios</DialogTitle>
+        </DialogHeader>
         <div className="space-y-3">
           {docs.length === 0 && <p className="text-sm text-muted-foreground">Nenhum documento anexado.</p>}
-          <ul className="space-y-2">{docs.map((d: any) => (
-            <li key={d.id} className="flex items-center justify-between gap-2 rounded-lg border border-border p-3 text-sm">
-              <div><p className="font-medium">{d.title}</p><p className="text-xs text-muted-foreground">{d.kind} · {new Date(d.created_at).toLocaleDateString("pt-BR")}</p></div>
-              <div className="flex gap-2">
-                <a href={d.url} target="_blank" rel="noreferrer" className="text-primary hover:underline"><ExternalLink className="h-4 w-4" /></a>
-                {canDelete && <Button size="sm" variant="ghost" onClick={async () => { await supabase.from("project_documents").delete().eq("id", d.id); qc.invalidateQueries({ queryKey: ["docs", projectId] }); }}>Excluir</Button>}
-              </div>
-            </li>
-          ))}</ul>
+          <ul className="space-y-2">
+            {docs.map((d: any) => (
+              <li
+                key={d.id}
+                className="flex items-center justify-between gap-2 rounded-lg border border-border p-3 text-sm"
+              >
+                <div>
+                  <p className="font-medium">{d.title}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {d.kind} · {new Date(d.created_at).toLocaleDateString("pt-BR")}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <a href={d.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+                    <ExternalLink className="h-4 w-4" />
+                  </a>
+                  {canDelete && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={async () => {
+                        await supabase.from("project_documents").delete().eq("id", d.id);
+                        qc.invalidateQueries({ queryKey: ["docs", projectId] });
+                      }}
+                    >
+                      Excluir
+                    </Button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
           {canWrite && (
             <div className="space-y-2 border-t border-border pt-3">
               <p className="text-xs font-semibold uppercase text-muted-foreground">Adicionar link</p>
-              <Input placeholder="Título (ex: Relatório Mensal Junho)" value={title} onChange={(e) => setTitle(e.target.value)} className="bg-field" />
-              <Input placeholder="URL (ex: link do Google Drive / Looker)" value={url} onChange={(e) => setUrl(e.target.value)} className="bg-field" />
-              <Button size="sm" onClick={async () => {
-                if (!title || !url) return toast.error("Preencha título e URL");
-                await supabase.from("project_documents").insert({ project_id: projectId, title, url, kind });
-                setTitle(""); setUrl(""); qc.invalidateQueries({ queryKey: ["docs", projectId] }); toast.success("Documento adicionado");
-              }}>Salvar</Button>
+              <Input
+                placeholder="Título (ex: Relatório Mensal Junho)"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="bg-field"
+              />
+              <Input
+                placeholder="URL (ex: link do Google Drive / Looker)"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                className="bg-field"
+              />
+              <Button
+                size="sm"
+                onClick={async () => {
+                  if (!title || !url) return toast.error("Preencha título e URL");
+                  await supabase.from("project_documents").insert({ project_id: projectId, title, url, kind });
+                  setTitle("");
+                  setUrl("");
+                  qc.invalidateQueries({ queryKey: ["docs", projectId] });
+                  toast.success("Documento adicionado");
+                }}
+              >
+                Salvar
+              </Button>
             </div>
           )}
         </div>
@@ -363,7 +802,11 @@ function SiteAnalyticsDialog({ project, onClose }: { project: any | null; onClos
   return (
     <Dialog open onOpenChange={onClose}>
       <DialogContent className="max-h-[90vh] overflow-y-auto bg-card sm:max-w-4xl">
-        <DialogHeader><DialogTitle className="flex items-center gap-2"><Globe className="h-4 w-4 text-primary" /> Métricas próprias · {project.name}</DialogTitle></DialogHeader>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Globe className="h-4 w-4 text-primary" /> Métricas próprias · {project.name}
+          </DialogTitle>
+        </DialogHeader>
         <SiteAnalytics projectId={project.id} projectName={project.name} />
       </DialogContent>
     </Dialog>
